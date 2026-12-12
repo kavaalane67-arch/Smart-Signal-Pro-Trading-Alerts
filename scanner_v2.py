@@ -1,65 +1,55 @@
 import requests
 
-SPOT_URL = "https://api.binance.com/api/v3"
-FUTURES_URL = "https://fapi.binance.com/fapi/v1"
+BASE_URL = "https://api.bitget.com"
+TICKERS_URL = f"{BASE_URL}/api/v3/market/tickers"
 
 MIN_VOLUME = 2_000_000
 TIMEOUT = 30
 
 
-def fetch(url):
-    response = requests.get(url, timeout=TIMEOUT)
+def fetch_tickers(category):
+    response = requests.get(
+        TICKERS_URL,
+        params={"category": category},
+        timeout=TIMEOUT
+    )
     response.raise_for_status()
-    return response.json()
+    result = response.json()
+
+    if result.get("code") != "00000":
+        raise RuntimeError(
+            f"Bitget API error: {result.get('code')} {result.get('msg')}"
+        )
+
+    data = result.get("data")
+    if not isinstance(data, list):
+        raise RuntimeError("Invalid Bitget ticker response")
+
+    return data
 
 
-def get_spot_markets():
-    exchange = fetch(f"{SPOT_URL}/exchangeInfo")
-    tickers = fetch(f"{SPOT_URL}/ticker/24hr")
-
-    active = {
-        item["symbol"]
-        for item in exchange["symbols"]
-        if item["status"] == "TRADING"
-        and item["quoteAsset"] == "USDT"
-        and item["isSpotTradingAllowed"]
-    }
-
-    return filter_markets(tickers, active, "SPOT")
-
-
-def get_futures_markets():
-    exchange = fetch(f"{FUTURES_URL}/exchangeInfo")
-    tickers = fetch(f"{FUTURES_URL}/ticker/24hr")
-
-    active = {
-        item["symbol"]
-        for item in exchange["symbols"]
-        if item["status"] == "TRADING"
-        and item["quoteAsset"] == "USDT"
-        and item["contractType"] == "PERPETUAL"
-    }
-
-    return filter_markets(tickers, active, "FUTURES")
-
-
-def filter_markets(tickers, active, market_type):
+def get_markets(category, market_type):
+    tickers = fetch_tickers(category)
     results = []
+
+    excluded = (
+        "UPUSDT", "DOWNUSDT", "BULLUSDT", "BEARUSDT"
+    )
 
     for item in tickers:
         symbol = item.get("symbol", "")
 
-        if symbol not in active:
+        if not symbol.endswith("USDT"):
             continue
 
-        if any(x in symbol for x in ["UPUSDT", "DOWNUSDT"]):
+        if any(x in symbol for x in excluded):
             continue
 
-        volume = float(item.get("quoteVolume", 0))
-        price = float(item.get("lastPrice", 0))
-        change = float(item.get("priceChangePercent", 0))
+        price = float(item.get("lastPrice") or 0)
+        volume = float(item.get("turnover24h") or 0)
+        change = float(item.get("price24hPcnt") or 0) * 100
 
-        if volume < MIN_VOLUME or price <= 0:
+        if price <= 0 or volume < MIN_VOLUME:
             continue
 
         results.append({
@@ -71,8 +61,15 @@ def filter_markets(tickers, active, market_type):
         })
 
     results.sort(key=lambda x: x["volume"], reverse=True)
-
     return results
+
+
+def get_spot_markets():
+    return get_markets("SPOT", "SPOT")
+
+
+def get_futures_markets():
+    return get_markets("USDT-FUTURES", "FUTURES")
 
 
 def scan_all_markets():
@@ -83,22 +80,15 @@ def scan_all_markets():
 
 
 if __name__ == "__main__":
-    try:
-        markets = scan_all_markets()
+    markets = scan_all_markets()
 
-        print("\n--- SMART SIGNAL PRO V2 ---")
-
-        for market, coins in markets.items():
-            print(f"\n{market.upper()} | FOUND: {len(coins)}")
-
-            for coin in coins[:10]:
-                print(
-                    coin["symbol"],
-                    "PRICE:", coin["price"],
-                    "CHANGE:", round(coin["change"], 2),
-                    "%",
-                    "VOLUME:", round(coin["volume"])
-                )
-
-    except Exception as error:
-        print("ERROR:", error)
+    for market, coins in markets.items():
+        print(f"\n{market.upper()} | FOUND: {len(coins)}")
+        for coin in coins[:10]:
+            print(
+                coin["symbol"],
+                "PRICE:", coin["price"],
+                "CHANGE:", round(coin["change"], 2),
+                "%",
+                "TURNOVER:", round(coin["volume"])
+            )

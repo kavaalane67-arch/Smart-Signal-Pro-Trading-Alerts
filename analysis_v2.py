@@ -1,53 +1,87 @@
 import requests
 import time
 
-SPOT_URL = "https://api.binance.com/api/v3"
-FUTURES_URL = "https://fapi.binance.com/fapi/v1"
+BASE_URL = "https://api.bitget.com"
+CANDLES_URL = f"{BASE_URL}/api/v3/market/candles"
 
-TIMEFRAMES = ["15m", "1h", "4h", "1d"]
+TIMEFRAMES = ["15m", "1H", "4H", "1D"]
 LIMIT = 250
 TIMEOUT = 25
 MAX_RETRIES = 3
 
+INTERVAL_MS = {
+    "15m": 15 * 60 * 1000,
+    "1H": 60 * 60 * 1000,
+    "4H": 4 * 60 * 60 * 1000,
+    "1D": 24 * 60 * 60 * 1000
+}
+
 
 def get_candles(symbol, interval, market="SPOT"):
-    base = FUTURES_URL if market == "FUTURES" else SPOT_URL
-    url = f"{base}/klines"
+    category = "USDT-FUTURES" if market == "FUTURES" else "SPOT"
 
     params = {
+        "category": category,
         "symbol": symbol,
         "interval": interval,
-        "limit": LIMIT
+        "limit": LIMIT,
+        "type": "market"
     }
 
     for attempt in range(MAX_RETRIES):
         try:
             response = requests.get(
-                url, params=params, timeout=TIMEOUT
+                CANDLES_URL,
+                params=params,
+                timeout=TIMEOUT
             )
             response.raise_for_status()
-            data = response.json()
+            result = response.json()
 
-            if not isinstance(data, list) or len(data) < 205:
-                raise ValueError("Insufficient candle data")
+            if result.get("code") != "00000":
+                raise ValueError(
+                    f"Bitget API: {result.get('code')} {result.get('msg')}"
+                )
 
-            data = data[:-1]
+            data = result.get("data")
+            if not isinstance(data, list):
+                raise ValueError("Invalid candle response")
 
-            return [{
-                "open": float(c[1]),
-                "high": float(c[2]),
-                "low": float(c[3]),
-                "close": float(c[4]),
-                "volume": float(c[5])
-            } for c in data]
+            data = sorted(data, key=lambda candle: int(candle[0]))
 
-        except (requests.RequestException, ValueError) as error:
+            now_ms = int(time.time() * 1000)
+            duration = INTERVAL_MS[interval]
+
+            candles = []
+            for c in data:
+                timestamp = int(c[0])
+
+                # Ignore the currently forming candle.
+                if timestamp + duration > now_ms:
+                    continue
+
+                candles.append({
+                    "open": float(c[1]),
+                    "high": float(c[2]),
+                    "low": float(c[3]),
+                    "close": float(c[4]),
+                    "volume": float(c[5])
+                })
+
+            if len(candles) < 205:
+                raise ValueError(
+                    f"Insufficient closed candles: {len(candles)}"
+                )
+
+            return candles
+
+        except (requests.RequestException, ValueError, KeyError) as error:
             if attempt == MAX_RETRIES - 1:
                 raise
 
             print(
                 f"Retry {attempt + 1}/{MAX_RETRIES}:",
-                symbol, interval, str(error)[:100]
+                symbol, interval, str(error)[:120]
             )
             time.sleep(2 * (attempt + 1))
 
