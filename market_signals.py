@@ -1,7 +1,7 @@
-
 import time
 from scanner_v2 import scan_all_markets
 from analysis_v2 import analyze_market
+from telegram_alerts import send_message
 
 MAX_COINS = 40
 DELAY = 0.15
@@ -17,9 +17,30 @@ def is_valid_symbol(symbol):
     return base not in STABLES
 
 
+def format_signal(result):
+    targets = result["targets"]
+
+    return (
+        "🚨 SMART SIGNAL PRO\n\n"
+        f"📊 Market: {result['market']}\n"
+        f"🪙 Symbol: {result['symbol']}\n"
+        f"📍 Signal: {result['signal']}\n\n"
+        f"Entry: {result['entry']:.8g}\n"
+        f"Stop Loss: {result['stop']:.8g}\n"
+        f"Target 1: {targets[0]:.8g}\n"
+        f"Target 2: {targets[1]:.8g}\n"
+        f"Target 3: {targets[2]:.8g}\n\n"
+        f"RSI: {result['rsi']:.2f}\n"
+        f"Relative Volume: {result['volume']:.2f}x\n"
+        f"Timeframes: {result['timeframes']}\n\n"
+        "⚠️ Automated technical analysis; not guaranteed."
+    )
+
+
 def run_scan():
     markets = scan_all_markets()
     total_signals = 0
+    signals = []
 
     for market_name in ["spot", "futures"]:
         coins = markets[market_name]
@@ -28,10 +49,7 @@ def run_scan():
         coins = [
             coin for coin in coins
             if is_valid_symbol(coin["symbol"])
-        ]
-
-        # ابتدا ارزهای با حجم بالاتر
-        coins = coins[:MAX_COINS]
+        ][:MAX_COINS]
 
         print(f"\n===== {market_type} =====")
         print("Coins to analyze:", len(coins))
@@ -44,19 +62,10 @@ def run_scan():
 
                 if result and result.get("signal"):
                     total_signals += 1
+                    message = format_signal(result)
+                    signals.append(message)
 
-                    print("\n------------------------")
-                    print("SIGNAL:", result["signal"])
-                    print("MARKET:", market_type)
-                    print("SYMBOL:", symbol)
-                    print("ENTRY:", result["entry"])
-                    print("STOP:", result["stop"])
-                    print("TARGETS:", result["targets"])
-                    print("RSI:", round(result["rsi"], 2))
-                    print(
-                        "RELATIVE VOLUME:",
-                        round(result["volume"], 2)
-                    )
+                    print(message)
 
                 elif index % 10 == 0:
                     print(f"Checked {index}/{len(coins)}")
@@ -65,6 +74,16 @@ def run_scan():
                 print(symbol, "ERROR:", str(error)[:120])
 
             time.sleep(DELAY)
+
+    if signals:
+        for message in signals:
+            send_message(message)
+    else:
+        send_message(
+            "🔎 SMART SIGNAL PRO\n\n"
+            "اسکن بازار به پایان رسید.\n"
+            "در این نوبت سیگنال معتبری پیدا نشد."
+        )
 
     print("\n========================")
     print("SCAN FINISHED")
@@ -78,3 +97,4 @@ if __name__ == "__main__":
         print("\nScan stopped by user.")
     except Exception as error:
         print("SCAN ERROR:", error)
+        raise
