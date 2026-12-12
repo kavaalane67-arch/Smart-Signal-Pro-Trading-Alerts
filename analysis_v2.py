@@ -19,61 +19,88 @@ INTERVAL_MS = {
 
 def get_candles(symbol, interval, market="SPOT"):
     category = "USDT-FUTURES" if market == "FUTURES" else "SPOT"
+    duration = INTERVAL_MS[interval]
+    now_ms = int(time.time() * 1000)
 
-    params = {
-        "category": category,
-        "symbol": symbol,
-        "interval": interval,
-        "limit": LIMIT,
-        "type": "market"
-    }
+    # Start early enough to collect 250 completed candles.
+    start_ms = ((now_ms - (LIMIT + 10) * duration) // duration) * duration
+    candles_by_time = {}
 
     for attempt in range(MAX_RETRIES):
         try:
-            response = requests.get(
-                CANDLES_URL,
-                params=params,
-                timeout=TIMEOUT
+            current_start = start_ms
+
+            while len(candles_by_time) < LIMIT:
+                params = {
+                    "category": category,
+                    "symbol": symbol,
+                    "interval": interval,
+                    "startTime": str(current_start),
+                    "endTime": str(now_ms - 1),
+                    "limit": "100",
+                    "type": "market"
+                }
+
+                response = requests.get(
+                    CANDLES_URL,
+                    params=params,
+                    timeout=TIMEOUT
+                )
+                response.raise_for_status()
+                result = response.json()
+
+                if result.get("code") != "00000":
+                    raise ValueError(
+                        f"Bitget API: {result.get('code')} {result.get('msg')}"
+                    )
+
+                data = result.get("data")
+                if not isinstance(data, list):
+                    raise ValueError("Invalid candle response")
+
+                if not data:
+                    break
+
+                data.sort(key=lambda candle: int(candle[0]))
+
+                for c in data:
+                    timestamp = int(c[0])
+
+                    # Ignore the currently forming candle.
+                    if timestamp + duration > now_ms:
+                        continue
+
+                    candles_by_time[timestamp] = {
+                        "open": float(c[1]),
+                        "high": float(c[2]),
+                        "low": float(c[3]),
+                        "close": float(c[4]),
+                        "volume": float(c[5])
+                    }
+
+                last_timestamp = int(data[-1][0])
+                next_start = last_timestamp + duration
+
+                if next_start <= current_start:
+                    raise ValueError("Candle pagination did not advance")
+
+                current_start = next_start
+
+                if len(data) < 100:
+                    break
+
+            candles = [
+                candles_by_time[t]
+                for t in sorted(candles_by_time)
+            ]
+
+            if len(candles) >= LIMIT:
+                return candles[-LIMIT:]
+
+            raise ValueError(
+                f"Only {len(candles)} closed candles received; "
+                f"{LIMIT} required"
             )
-            response.raise_for_status()
-            result = response.json()
-
-            if result.get("code") != "00000":
-                raise ValueError(
-                    f"Bitget API: {result.get('code')} {result.get('msg')}"
-                )
-
-            data = result.get("data")
-            if not isinstance(data, list):
-                raise ValueError("Invalid candle response")
-
-            data = sorted(data, key=lambda candle: int(candle[0]))
-
-            now_ms = int(time.time() * 1000)
-            duration = INTERVAL_MS[interval]
-
-            candles = []
-            for c in data:
-                timestamp = int(c[0])
-
-                # Ignore the currently forming candle.
-                if timestamp + duration > now_ms:
-                    continue
-
-                candles.append({
-                    "open": float(c[1]),
-                    "high": float(c[2]),
-                    "low": float(c[3]),
-                    "close": float(c[4]),
-                    "volume": float(c[5])
-                })
-
-            if len(candles) < 205:
-                raise ValueError(
-                    f"Insufficient closed candles: {len(candles)}"
-                )
-
-            return candles
 
         except (requests.RequestException, ValueError, KeyError) as error:
             if attempt == MAX_RETRIES - 1:
@@ -84,6 +111,7 @@ def get_candles(symbol, interval, market="SPOT"):
                 symbol, interval, str(error)[:120]
             )
             time.sleep(2 * (attempt + 1))
+
 
 
 def ema(values, period):
