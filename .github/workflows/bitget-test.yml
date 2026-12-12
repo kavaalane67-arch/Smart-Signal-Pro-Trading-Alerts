@@ -12,4 +12,10 @@ jobs:
       - run: pip install requests
       - name: Test Bitget public API
         run: |
-          python -c "import requests; u="https://api.bitget.com/api/v3/market/tickers"; exec("for c in [\"SPOT\",\"USDT-FUTURES\"]:\n r=requests.get(u,params={\"category\":c,\"symbol\":\"BTCUSDT\"},timeout=20); print(c,r.status_code,r.json().get(\"code\"))")"
+          python - <<'PY'
+          import requests
+          url = "https://api.bitget.com/api/v3/market/tickers"
+          for category in ["SPOT", "USDT-FUTURES"]:
+              response = requests.get(url, params={"category": category, "symbol": "BTCUSDT"}, timeout=20)
+              print(category, "HTTP:", response.status_code, "API:", response.json().get("code"))
+          PY
