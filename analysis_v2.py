@@ -3,6 +3,7 @@ import time
 
 BASE_URL = "https://api.bitget.com"
 CANDLES_URL = f"{BASE_URL}/api/v3/market/candles"
+HISTORY_CANDLES_URL = f"{BASE_URL}/api/v3/market/history-candles"
 
 TIMEFRAMES = ["15m", "1H", "4H", "1D"]
 LIMIT = 250
@@ -19,52 +20,81 @@ INTERVAL_MS = {
 
 def get_candles(symbol, interval, market="SPOT"):
     category = "USDT-FUTURES" if market == "FUTURES" else "SPOT"
+    duration = INTERVAL_MS[interval]
 
-    params = {
-        "category": category,
-        "symbol": symbol,
-        "interval": interval,
-        "limit": str(LIMIT + 1),
-        "type": "market"
-    }
+    def request_data(url, params):
+        response = requests.get(url, params=params, timeout=TIMEOUT)
+        response.raise_for_status()
+        result = response.json()
+
+        if result.get("code") != "00000":
+            raise ValueError(
+                f"Bitget API: {result.get('code')} {result.get('msg')}"
+            )
+
+        data = result.get("data")
+        if not isinstance(data, list):
+            raise ValueError("Invalid candle response")
+
+        return data
 
     for attempt in range(MAX_RETRIES):
         try:
-            response = requests.get(
-                CANDLES_URL,
-                params=params,
-                timeout=TIMEOUT
-            )
-            response.raise_for_status()
-            result = response.json()
+            params = {
+                "category": category,
+                "symbol": symbol,
+                "interval": interval,
+                "limit": str(LIMIT + 1),
+                "type": "market"
+            }
 
-            if result.get("code") != "00000":
-                raise ValueError(
-                    f"Bitget API: {result.get('code')} {result.get('msg')}"
-                )
-
-            data = result.get("data")
-            if not isinstance(data, list):
-                raise ValueError("Invalid candle response")
-
-            duration = INTERVAL_MS[interval]
-            now_ms = int(time.time() * 1000)
+            data = request_data(CANDLES_URL, params)
             data.sort(key=lambda c: int(c[0]))
 
-            candles = []
+            # Daily candles older than 90 days need historical requests.
+            if interval == "1D" and data:
+                oldest = int(data[0][0])
+                day_ms = 24 * 60 * 60 * 1000
+
+                for page in range(2):
+                    end_ms = oldest - page * 90 * day_ms
+                    start_ms = end_ms - 90 * day_ms
+
+                    history_params = {
+                        "category": category,
+                        "symbol": symbol,
+                        "interval": interval,
+                        "startTime": str(start_ms),
+                        "endTime": str(end_ms),
+                        "limit": "100",
+                        "type": "market"
+                    }
+
+                    older = request_data(
+                        HISTORY_CANDLES_URL, history_params
+                    )
+                    data.extend(older)
+
+            now_ms = int(time.time() * 1000)
+            unique = {}
+
             for c in data:
                 timestamp = int(c[0])
 
                 if timestamp + duration > now_ms:
                     continue
 
-                candles.append({
+                unique[timestamp] = {
                     "open": float(c[1]),
                     "high": float(c[2]),
                     "low": float(c[3]),
                     "close": float(c[4]),
                     "volume": float(c[5])
-                })
+                }
+
+            candles = [
+                unique[t] for t in sorted(unique)
+            ]
 
             if len(candles) < LIMIT:
                 raise ValueError(
@@ -74,7 +104,7 @@ def get_candles(symbol, interval, market="SPOT"):
 
             return candles[-LIMIT:]
 
-        except (requests.RequestException, ValueError, KeyError) as error:
+        except (requests.RequestException, ValueError, KeyError, IndexError) as error:
             if attempt == MAX_RETRIES - 1:
                 raise
 
