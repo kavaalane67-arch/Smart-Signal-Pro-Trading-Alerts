@@ -1,4 +1,4 @@
-name: Smart Signal Pro Scanner
+name: Smart Signal Pro V3
 
 on:
   schedule:
@@ -7,6 +7,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: smart-signal-pro-scan
+  cancel-in-progress: false
 
 jobs:
   scan:
@@ -22,11 +26,26 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Restore scanner state
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: signal-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            signal-state-
+
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Run market scanner
+      - name: Run Smart Signal Pro V3
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
-        run: python -u market_signals.py
+        run: python -u market_signals_v3.py
+
+      - name: Save scanner state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: signal-state-${{ github.run_id }}-${{ github.run_attempt }}

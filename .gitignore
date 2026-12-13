@@ -2,3 +2,5 @@
 .en
 venv/
 __pycache__/
+backup/
+state/
