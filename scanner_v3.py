@@ -1,232 +1,284 @@
 import time
 import requests
 
-BITGET = "https://api.bitget.com"
-BYBIT = "https://api.bybit.com"
+BITUNIX = "https://fapi.bitunix.com"
+WEEX = "https://api-contract.weex.com"
 
 TIMEFRAMES = {
     "1m": "1m",
-    "3m": "3m",
     "5m": "5m",
     "15m": "15m",
     "30m": "30m",
-    "1H": "1H",
-    "4H": "4H",
-    "6H": "6H",
-    "12H": "12H",
-    "1D": "1D",
+    "1H": "1h",
+    "4H": "4h",
+    "6H": "6h",
+    "12H": "12h",
+    "1D": "1d",
 }
 
-BYBIT_INTERVALS = {
-    "1m": "1", "3m": "3", "5m": "5",
-    "15m": "15", "30m": "30",
-    "1H": "60", "4H": "240",
-    "6H": "360", "12H": "720", "1D": "D"
+EXCHANGE_TIMEFRAMES = {
+    "Bitunix": list(TIMEFRAMES),
+    "WEEX": ["1m", "5m", "15m", "30m", "1H", "4H", "12H", "1D"],
+}
+
+DURATIONS = {
+    "1m": 60_000,
+    "5m": 300_000,
+    "15m": 900_000,
+    "30m": 1_800_000,
+    "1H": 3_600_000,
+    "4H": 14_400_000,
+    "6H": 21_600_000,
+    "12H": 43_200_000,
+    "1D": 86_400_000,
 }
 
 MIN_TURNOVER = 2_000_000
-MAX_SPOT = 100000
-MAX_FUTURES = 100000
 CANDLE_LIMIT = 220
 TIMEOUT = 20
 
 session = requests.Session()
-session.headers.update({"User-Agent": "SmartSignalPro/3.0"})
+session.headers.update({"User-Agent": "SmartSignalPro/4.0"})
+
+# نمادهای شناخته‌شده سهام و ETF؛ برای جلوگیری از معرفی آن‌ها به‌عنوان کریپتو
+NON_CRYPTO = {
+    "AAPL", "TSLA", "AMD", "AMZN", "MSFT", "GOOGL", "GOOG",
+    "META", "NVDA", "NFLX", "COIN", "MSTR", "SQQQ", "TQQQ",
+    "SPY", "QQQ", "INTC", "BA", "BABA", "ORCL", "PLTR",
+    "AAOI", "SLX", "IBM", "DIS", "NIO", "PFE", "COST",
+    "AVGO", "SMCI", "SOXL", "SOXS", "IWM", "DIA",
+}
+
+STABLES = {
+    "USDCUSDT", "BUSDUSDT", "FDUSDUSDT", "TUSDUSDT",
+    "USDPUSDT", "DAIUSDT", "USDEUSDT", "USD1USDT",
+    "EURUSDT", "USDSUSDT",
+}
 
 
-def request_json(url, params):
+def get_json(url, params=None):
     last_error = None
-
     for attempt in range(3):
         try:
-            response = session.get(
-                url, params=params, timeout=TIMEOUT
-            )
+            response = session.get(url, params=params, timeout=TIMEOUT)
             response.raise_for_status()
             data = response.json()
 
-            code = data.get("code", data.get("retCode"))
-            if code not in ("00000", 0, "0"):
-                raise RuntimeError(
-                    f"API {code}: {data.get('msg', data.get('retMsg'))}"
-                )
-
+            if isinstance(data, dict) and "code" in data:
+                if data["code"] not in (0, "0", "00000"):
+                    raise RuntimeError(
+                        f"API error {data['code']}: {data.get('msg', '')}"
+                    )
             return data
-
         except Exception as error:
             last_error = error
             if attempt < 2:
                 time.sleep(1.5 * (attempt + 1))
-
     raise RuntimeError(str(last_error))
 
 
-def get_tickers(category):
-    bybit_category = "linear" if category == "USDT-FUTURES" else "spot"
-
-    data = request_json(
-        f"{BYBIT}/v5/market/tickers",
-        {"category": bybit_category}
-    )
-
-    rows = data.get("result", {}).get("list", [])
-
-    if not isinstance(rows, list):
-        raise RuntimeError("Invalid Bybit ticker data")
-
-    return rows
-
-
 def valid_symbol(symbol):
-    if not symbol.endswith("USDT"):
+    if not isinstance(symbol, str) or not symbol.endswith("USDT"):
+        return False
+    if symbol in STABLES:
         return False
 
-    blocked = (
-        "UPUSDT", "DOWNUSDT", "BULLUSDT", "BEARUSDT",
-        "USDCUSDT", "BUSDUSDT", "TUSDUSDT",
-        "USDEUSDT", "DAIUSDT", "USD1USDT"
-    )
+    base = symbol[:-4]
+    if not base or base in NON_CRYPTO:
+        return False
 
-    if symbol in blocked:
+    if any(x in base for x in ("UP", "DOWN", "BULL", "BEAR")):
         return False
 
     return True
 
 
-def get_markets():
-    result = {}
+def get_bitunix_markets():
+    data = get_json(f"{BITUNIX}/api/v1/futures/market/tickers")
+    rows = data.get("data", []) if isinstance(data, dict) else []
+    result = []
 
-    for category, name, maximum in [
-        ("SPOT", "SPOT", MAX_SPOT),
-        ("USDT-FUTURES", "FUTURES", MAX_FUTURES)
-    ]:
-        rows = get_tickers(category)
-        coins = []
+    for item in rows:
+        symbol = item.get("symbol", "")
+        if not valid_symbol(symbol):
+            continue
+        try:
+            price = float(item.get("lastPrice") or item.get("markPrice") or 0)
+            turnover = float(item.get("quoteVol") or 0)
+        except (TypeError, ValueError):
+            continue
 
-        for item in rows:
-            symbol = item.get("symbol", "")
+        if price <= 0 or turnover < MIN_TURNOVER:
+            continue
 
-            if not valid_symbol(symbol):
-                continue
-
-            try:
-                price = float(item.get("lastPrice") or 0)
-                turnover = float(item.get("turnover24h") or 0)
-                change = float(item.get("price24hPcnt") or 0) * 100
-            except (TypeError, ValueError):
-                continue
-
-            if price <= 0 or turnover < MIN_TURNOVER:
-                continue
-
-            coins.append({
-                "symbol": symbol,
-                "market": name,
-                "price": price,
-                "turnover": turnover,
-                "change": change,
-                "source": "Bybit"
-            })
-
-        coins.sort(key=lambda x: x["turnover"], reverse=True)
-        result[name.lower()] = coins[:maximum]
-
-        print(
-            f"Bybit {name}: eligible={len(coins)} "
-            f"selected={len(result[name.lower()])}"
-        )
+        result.append({
+            "symbol": symbol,
+            "market": "FUTURES",
+            "exchange": "Bitunix",
+            "price": price,
+            "turnover": turnover,
+            "source": "Bitunix",
+        })
 
     return result
 
 
-def get_bitget_candles(symbol, timeframe, market):
-    category = (
-        "USDT-FUTURES" if market == "FUTURES" else "SPOT"
-    )
+def get_weex_markets():
+    symbols = get_json(f"{WEEX}/capi/v3/market/apiTradingSymbols")
+    tickers = get_json(f"{WEEX}/capi/v3/market/ticker/24hr")
 
-    durations = {
-        "1m": 60_000, "3m": 180_000,
-        "5m": 300_000, "15m": 900_000,
-        "30m": 1_800_000, "1H": 3_600_000,
-        "4H": 14_400_000, "6H": 21_600_000,
-        "12H": 43_200_000, "1D": 86_400_000
-    }
+    if not isinstance(symbols, list) or not isinstance(tickers, list):
+        raise RuntimeError("Invalid WEEX market response")
 
-    duration = durations[timeframe]
-    rows_all = {}
+    allowed = set(symbols)
+    result = []
 
-    if timeframe in ("12H", "1D"):
-        window_days = 48 if timeframe == "12H" else 89
-        window_ms = window_days * 86_400_000
-        now = int(time.time() * 1000)
-
-        for page in range(5):
-            page_end = now - page * window_ms
-            page_start = page_end - window_ms
-
-            data = request_json(
-                f"{BITGET}/api/v3/market/history-candles",
-                {
-                    "category": category,
-                    "symbol": symbol,
-                    "interval": TIMEFRAMES[timeframe],
-                    "startTime": str(page_start),
-                    "endTime": str(page_end),
-                    "limit": "100",
-                    "type": "market"
-                }
-            )
-
-            rows = data.get("data")
-            if not isinstance(rows, list):
-                raise RuntimeError("Invalid Bitget history data")
-
-            for row in rows:
-                if len(row) >= 6:
-                    try:
-                        rows_all[int(row[0])] = row
-                    except (ValueError, TypeError):
-                        continue
-
-            closed_count = sum(
-                1 for timestamp in rows_all
-                if timestamp + duration <= now
-            )
-
-            if closed_count >= CANDLE_LIMIT:
-                break
-
-    else:
-        data = request_json(
-            f"{BITGET}/api/v3/market/candles",
-            {
-                "category": category,
-                "symbol": symbol,
-                "interval": TIMEFRAMES[timeframe],
-                "limit": str(CANDLE_LIMIT),
-                "type": "market"
-            }
-        )
-
-        rows = data.get("data")
-        if not isinstance(rows, list):
-            raise RuntimeError("Invalid Bitget candle data")
-
-        for row in rows:
-            if len(row) >= 6:
-                try:
-                    rows_all[int(row[0])] = row
-                except (ValueError, TypeError):
-                    continue
-
-    now = int(time.time() * 1000)
-    candles = []
-
-    for timestamp, row in rows_all.items():
-        if timestamp + duration > now:
+    for item in tickers:
+        symbol = item.get("symbol", "")
+        if symbol not in allowed or not valid_symbol(symbol):
+            continue
+        try:
+            price = float(item.get("lastPrice") or 0)
+            turnover = float(item.get("quoteVolume") or 0)
+        except (TypeError, ValueError):
             continue
 
+        if price <= 0 or turnover < MIN_TURNOVER:
+            continue
+
+        result.append({
+            "symbol": symbol,
+            "market": "FUTURES",
+            "exchange": "WEEX",
+            "price": price,
+            "turnover": turnover,
+            "source": "WEEX",
+        })
+
+    return result
+
+
+def get_markets():
+    result = {"futures": []}
+
+    for exchange, function in (
+        ("Bitunix", get_bitunix_markets),
+        ("WEEX", get_weex_markets),
+    ):
         try:
+            coins = function()
+            coins.sort(key=lambda x: x["turnover"], reverse=True)
+            result["futures"].extend(coins)
+            print(f"{exchange} futures: {len(coins)} eligible symbols")
+        except Exception as error:
+            print(f"{exchange} MARKET ERROR: {str(error)[:180]}")
+
+    if not result["futures"]:
+        raise RuntimeError("No futures markets available from Bitunix or WEEX")
+
+    return result
+
+
+def get_bitunix_candles(symbol, timeframe):
+    interval = TIMEFRAMES[timeframe]
+    duration = DURATIONS[timeframe]
+    rows_by_time = {}
+
+    # Bitunix حداکثر ۲۰۰ کندل در هر درخواست می‌دهد.
+    end_time = None
+
+    for page in range(3):
+        params = {
+            "symbol": symbol,
+            "interval": interval,
+            "limit": 200,
+        }
+        if end_time is not None:
+            params["endTime"] = end_time
+
+        data = get_json(f"{BITUNIX}/api/v1/futures/market/kline", params)
+        rows = data.get("data", []) if isinstance(data, dict) else []
+
+        if not rows:
+            break
+
+        for row in rows:
+            try:
+                timestamp = int(row["time"])
+                rows_by_time[timestamp] = row
+            except (KeyError, TypeError, ValueError):
+                continue
+
+        oldest = min(rows_by_time) if rows_by_time else None
+        if len(rows_by_time) >= CANDLE_LIMIT or oldest is None:
+            break
+
+        end_time = oldest
+        time.sleep(0.12)
+
+    candles = []
+    now = int(time.time() * 1000)
+
+    for timestamp, row in rows_by_time.items():
+        try:
+            if timestamp + duration > now:
+                continue
+            candles.append({
+                "time": timestamp,
+                "open": float(row["open"]),
+                "high": float(row["high"]),
+                "low": float(row["low"]),
+                "close": float(row["close"]),
+                "volume": float(row.get("baseVol") or 0),
+                "turnover": float(row.get("quoteVol") or 0),
+            })
+        except (KeyError, TypeError, ValueError):
+            continue
+
+    candles.sort(key=lambda x: x["time"])
+    candles = candles[-CANDLE_LIMIT:]
+
+    if len(candles) < 205:
+        raise RuntimeError(f"Bitunix: only {len(candles)} closed candles")
+
+    gaps = [
+        candles[i]["time"] - candles[i - 1]["time"]
+        for i in range(1, len(candles))
+        if candles[i]["time"] - candles[i - 1]["time"] != duration
+    ]
+    if gaps:
+        raise RuntimeError(f"Bitunix: {len(gaps)} candle gaps")
+
+    return candles
+
+
+def get_weex_candles(symbol, timeframe):
+    interval = TIMEFRAMES[timeframe]
+    duration = DURATIONS[timeframe]
+
+    rows = get_json(
+        f"{WEEX}/capi/v3/market/klines",
+        {
+            "symbol": symbol,
+            "interval": interval,
+            "limit": 300,
+        },
+    )
+
+    if not isinstance(rows, list):
+        raise RuntimeError("Invalid WEEX candle response")
+
+    candles = []
+    now = int(time.time() * 1000)
+
+    for row in rows:
+        try:
+            timestamp = int(row[0])
+            close_time = int(row[6])
+
+            if close_time > now:
+                continue
+
             candles.append({
                 "time": timestamp,
                 "open": float(row[1]),
@@ -234,113 +286,31 @@ def get_bitget_candles(symbol, timeframe, market):
                 "low": float(row[3]),
                 "close": float(row[4]),
                 "volume": float(row[5]),
-                "turnover": float(row[6]) if len(row) > 6 else 0
+                "turnover": float(row[7]),
             })
-        except (ValueError, TypeError, IndexError):
+        except (TypeError, ValueError, IndexError):
             continue
 
     candles.sort(key=lambda x: x["time"])
+    candles = candles[-CANDLE_LIMIT:]
 
     if len(candles) < 205:
-        raise RuntimeError(
-            f"Only {len(candles)} closed candles for {timeframe}"
-        )
-
-    candles = candles[-CANDLE_LIMIT:]
+        raise RuntimeError(f"WEEX: only {len(candles)} closed candles")
 
     gaps = [
         candles[i]["time"] - candles[i - 1]["time"]
         for i in range(1, len(candles))
         if candles[i]["time"] - candles[i - 1]["time"] != duration
     ]
-
     if gaps:
-        raise RuntimeError(
-            f"Non-continuous {timeframe} candles: "
-            f"{len(gaps)} gaps, max={max(gaps)} ms"
-        )
+        raise RuntimeError(f"WEEX: {len(gaps)} candle gaps")
 
     return candles
 
 
-def get_bybit_candles(symbol, timeframe, market):
-    category = "linear" if market == "FUTURES" else "spot"
-
-    data = request_json(
-        f"{BYBIT}/v5/market/kline",
-        {
-            "category": category,
-            "symbol": symbol,
-            "interval": BYBIT_INTERVALS[timeframe],
-            "limit": 220
-        }
-    )
-
-    rows = data.get("result", {}).get("list", [])
-    candles = []
-
-    for row in rows:
-        try:
-            candles.append({
-                "time": int(row[0]),
-                "open": float(row[1]),
-                "high": float(row[2]),
-                "low": float(row[3]),
-                "close": float(row[4]),
-                "volume": float(row[5]),
-                "turnover": float(row[6])
-            })
-        except (ValueError, TypeError, IndexError):
-            continue
-
-    candles.sort(key=lambda x: x["time"])
-
-    now = int(time.time() * 1000)
-    duration = {
-        "1m": 60_000, "3m": 180_000,
-        "5m": 300_000, "15m": 900_000,
-        "30m": 1_800_000, "1H": 3_600_000,
-        "4H": 14_400_000, "6H": 21_600_000,
-        "12H": 43_200_000, "1D": 86_400_000
-    }[timeframe]
-
-    return [
-        c for c in candles
-        if c["time"] + duration <= now
-    ]
-
-
-if __name__ == "__main__":
-    print("SMART SIGNAL PRO V3 - DATA TEST")
-
-    markets = get_markets()
-
-    for market in ("spot", "futures"):
-        coins = markets[market]
-        print(f"\n{market.upper()} selected: {len(coins)}")
-
-        if not coins:
-            continue
-
-        btc = next(
-            (c for c in coins if c["symbol"] == "BTCUSDT"),
-            coins[0]
-        )
-
-        print("Test symbol:", btc["symbol"])
-
-        for tf in TIMEFRAMES:
-            try:
-                candles = get_bitget_candles(
-                    btc["symbol"], tf, btc["market"]
-                )
-                print(
-                    tf,
-                    "OK",
-                    "closed candles:", len(candles),
-                    "last close:", candles[-1]["close"]
-                )
-            except Exception as error:
-                print(tf, "ERROR:", str(error)[:150])
-
-    print("\nV3 DATA TEST FINISHED")
+def get_exchange_candles(exchange, symbol, timeframe):
+    if exchange == "Bitunix":
+        return get_bitunix_candles(symbol, timeframe)
+    if exchange == "WEEX":
+        return get_weex_candles(symbol, timeframe)
+    raise ValueError(f"Unknown exchange: {exchange}")

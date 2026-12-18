@@ -3,7 +3,7 @@ import json
 import time
 from pathlib import Path
 
-from scanner_v3 import get_markets, get_bybit_candles, TIMEFRAMES
+from scanner_v3 import get_markets, get_exchange_candles, EXCHANGE_TIMEFRAMES
 from telegram_alerts import send_message
 
 STATE_DIR = Path("state")
@@ -534,15 +534,16 @@ def analyze(candles, market="FUTURES"):
     }
 
 
-def format_signal(symbol, market, timeframe, result):
+
+def format_signal(exchange, symbol, market, timeframe, result):
     targets = result["targets"]
     direction_fa = "خرید / LONG" if result["direction"] == "LONG" else "فروش / SHORT"
     setup_fa = "برگشت روند / REVERSAL" if result.get("setup") == "REVERSAL" else "ادامه روند / TREND"
     reasons = "\n".join("• " + x for x in result["reasons"])
 
     return (
-        "🚨 SMART SIGNAL PRO V3\n\n"
-        f"📡 منبع داده و تحلیل: Bybit\n"
+        "🚨 SMART SIGNAL PRO V4\n\n"
+        f"🏦 صرافی: {exchange}\n"
         f"📊 بازار: {market}\n"
         f"🪙 نماد: {symbol}\n"
         f"⏱ تایم‌فریم: {timeframe}\n"
@@ -563,58 +564,35 @@ def format_signal(symbol, market, timeframe, result):
 
 
 def build_tasks(markets):
-    futures_tasks = []
-    spot_tasks = []
-
-    for market_key, market_name, target in (
-        ("futures", "FUTURES", futures_tasks),
-        ("spot", "SPOT", spot_tasks)
-    ):
-        coins = markets.get(market_key, [])
-
-        symbols = sorted({
-            c["symbol"] for c in coins
-            if c.get("symbol", "").endswith("USDT")
-            and c["symbol"] not in STABLES
-            and float(c.get("turnover", 0)) >= MIN_TURNOVER
-        })
-
-        for symbol in symbols:
-            for timeframe in TIMEFRAMES:
-                target.append((symbol, market_name, timeframe))
-
-    # اولویت فیوچرز: سه وظیفه فیوچرز در برابر یک وظیفه اسپات
     tasks = []
-    fi = si = 0
 
-    while fi < len(futures_tasks) or si < len(spot_tasks):
-        for _ in range(3):
-            if fi < len(futures_tasks):
-                tasks.append(futures_tasks[fi])
-                fi += 1
+    for coin in markets.get("futures", []):
+        symbol = coin.get("symbol", "")
+        exchange = coin.get("exchange", "")
 
-        if si < len(spot_tasks):
-            tasks.append(spot_tasks[si])
-            si += 1
+        if not symbol.endswith("USDT"):
+            continue
 
-    print(
-        f"Task priority: FUTURES={len(futures_tasks)} "
-        f"SPOT={len(spot_tasks)}"
-    )
+        for timeframe in EXCHANGE_TIMEFRAMES.get(exchange, []):
+            tasks.append((exchange, symbol, "FUTURES", timeframe))
 
+    tasks.sort(key=lambda x: (x[0], x[1], x[3]))
+
+    print(f"FUTURES tasks: {len(tasks)}")
     return tasks
+
 
 
 def run_scan():
     started = time.monotonic()
-    print("SMART SIGNAL PRO V3 - BYBIT")
-    print("Loading all eligible USDT markets...")
+    print("SMART SIGNAL PRO V4 - BITUNIX + WEEX")
+    print("Loading futures markets...")
 
     markets = get_markets()
     tasks = build_tasks(markets)
 
     if not tasks:
-        raise RuntimeError("No eligible Bybit USDT markets returned")
+        raise RuntimeError("No eligible futures scan tasks")
 
     cursor_data = read_json(CURSOR_FILE, {"cursor": 0})
     cursor = int(cursor_data.get("cursor", 0)) % len(tasks)
@@ -632,25 +610,28 @@ def run_scan():
         if time.monotonic() - started >= SCAN_SECONDS:
             break
 
-        symbol, market, timeframe = tasks[cursor]
+        exchange, symbol, market, timeframe = tasks[cursor]
 
         try:
-            candles = get_bybit_candles(symbol, timeframe, market)
+            candles = get_exchange_candles(exchange, symbol, timeframe)
             result = analyze(candles, market)
 
             if result:
-                key = f"{market}:{symbol}:{timeframe}"
+                key = f"{exchange}:{market}:{symbol}:{timeframe}"
                 fingerprint = f"{result['candle_time']}:{result['direction']}"
 
                 if sent_alerts.get(key) != fingerprint:
-                    alerts.append((key, fingerprint, format_signal(
-                        symbol, market, timeframe, result
-                    )))
+                    alerts.append((
+                        key,
+                        fingerprint,
+                        format_signal(exchange, symbol, market, timeframe, result)
+                    ))
+
         except Exception as error:
             errors += 1
             print(
                 "DATA ERROR:",
-                market, symbol, timeframe,
+                exchange, market, symbol, timeframe,
                 str(error)[:140]
             )
 
@@ -665,7 +646,6 @@ def run_scan():
                 f"errors: {errors} | elapsed: {elapsed}s"
             )
 
-    # ابتدا وضعیت چرخه ذخیره می‌شود تا اجرای بعدی از همین نقطه ادامه دهد.
     save_json(CURSOR_FILE, {"cursor": cursor, "updated": int(time.time())})
 
     for key, fingerprint, message in alerts[:MAX_ALERTS_PER_RUN]:
@@ -678,7 +658,6 @@ def run_scan():
         except Exception as error:
             print("TELEGRAM ERROR:", key, str(error)[:150])
 
-    # نگهداری محدود سوابق هشدار برای جلوگیری از بزرگ‌شدن فایل وضعیت
     if len(sent_alerts) > 5000:
         sent_alerts = dict(list(sent_alerts.items())[-4000:])
 

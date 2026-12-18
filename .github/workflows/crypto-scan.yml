@@ -1,4 +1,4 @@
-name: Smart Signal Pro V3
+name: Smart Signal Pro V4
 
 on:
   schedule:
@@ -37,7 +37,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Run Smart Signal Pro V3
+      - name: Run Smart Signal Pro V4
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
