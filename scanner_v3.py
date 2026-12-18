@@ -62,14 +62,17 @@ def request_json(url, params):
 
 
 def get_tickers(category):
+    bybit_category = "linear" if category == "USDT-FUTURES" else "spot"
+
     data = request_json(
-        f"{BITGET}/api/v3/market/tickers",
-        {"category": category}
+        f"{BYBIT}/v5/market/tickers",
+        {"category": bybit_category}
     )
-    rows = data.get("data")
+
+    rows = data.get("result", {}).get("list", [])
 
     if not isinstance(rows, list):
-        raise RuntimeError("Invalid Bitget ticker data")
+        raise RuntimeError("Invalid Bybit ticker data")
 
     return rows
 
@@ -121,23 +124,19 @@ def get_markets():
                 "market": name,
                 "price": price,
                 "turnover": turnover,
-                "change": change
+                "change": change,
+                "source": "Bybit"
             })
 
-        coins.sort(
-            key=lambda x: x["turnover"],
-            reverse=True
-        )
-
+        coins.sort(key=lambda x: x["turnover"], reverse=True)
         result[name.lower()] = coins[:maximum]
 
         print(
-            f"{name}: eligible={len(coins)} "
+            f"Bybit {name}: eligible={len(coins)} "
             f"selected={len(result[name.lower()])}"
         )
 
     return result
-
 
 
 def get_bitget_candles(symbol, timeframe, market):
@@ -273,7 +272,7 @@ def get_bybit_candles(symbol, timeframe, market):
             "category": category,
             "symbol": symbol,
             "interval": BYBIT_INTERVALS[timeframe],
-            "limit": 100
+            "limit": 220
         }
     )
 
