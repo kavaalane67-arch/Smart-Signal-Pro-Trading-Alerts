@@ -1,0 +1,212 @@
+"""Multi-timeframe price-action signal engine. Pure calculations; no exchange I/O."""
+from __future__ import annotations
+import math
+
+def ema(values, period):
+    if len(values) < period:
+        return None
+    v = sum(values[:period]) / period
+    alpha = 2.0 / (period + 1)
+    for x in values[period:]:
+        v = alpha * x + (1 - alpha) * v
+    return v
+
+def rsi(values, period=14):
+    if len(values) <= period:
+        return None
+    changes = [values[i] - values[i-1] for i in range(1, len(values))]
+    gains = [max(x, 0) for x in changes]
+    losses = [max(-x, 0) for x in changes]
+    ag = sum(gains[:period]) / period
+    al = sum(losses[:period]) / period
+    for g, l in zip(gains[period:], losses[period:]):
+        ag = (ag * (period-1) + g) / period
+        al = (al * (period-1) + l) / period
+    if al == 0:
+        return 100.0
+    return 100 - 100 / (1 + ag/al)
+
+def atr(candles, period=14):
+    tr = []
+    for i in range(1, len(candles)):
+        c, p = candles[i], candles[i-1]
+        tr.append(max(c["high"]-c["low"], abs(c["high"]-p["close"]), abs(c["low"]-p["close"])))
+    if len(tr) < period:
+        return None
+    value = sum(tr[:period])/period
+    for x in tr[period:]:
+        value = (value*(period-1)+x)/period
+    return value
+
+def pivots(candles, left=3, right=3):
+    hi, lo = [], []
+    for i in range(left, len(candles)-right):
+        h = [x["high"] for x in candles[i-left:i+right+1]]
+        l = [x["low"] for x in candles[i-left:i+right+1]]
+        if candles[i]["high"] == max(h) and h.count(max(h)) == 1:
+            hi.append((i, candles[i]["high"]))
+        if candles[i]["low"] == min(l) and l.count(min(l)) == 1:
+            lo.append((i, candles[i]["low"]))
+    return hi, lo
+
+def structure(candles):
+    highs, lows = pivots(candles, 5, 5)
+    if len(highs) < 2 or len(lows) < 2:
+        return "NEUTRAL", None, None
+    h1, h2 = highs[-2][1], highs[-1][1]
+    l1, l2 = lows[-2][1], lows[-1][1]
+    if h2 > h1 and l2 > l1:
+        return "BULLISH", h2, l2
+    if h2 < h1 and l2 < l1:
+        return "BEARISH", h2, l2
+    return "NEUTRAL", h2, l2
+
+def _nearest(levels, price, direction):
+    vals = sorted(set(float(x) for x in levels if x > 0))
+    if direction == "above":
+        return [x for x in vals if x > price * 1.001]
+    return [x for x in vals if x < price * 0.999][::-1]
+
+def _htf_levels(context):
+    supports, resistances, trends = [], [], []
+    for tf, candles in context.items():
+        trend, _, _ = structure(candles)
+        trends.append(trend)
+        hs, ls = pivots(candles, 4, 4)
+        resistances.extend(v for _, v in hs[-12:])
+        supports.extend(v for _, v in ls[-12:])
+    return supports, resistances, trends
+
+MIN_SCORE = 70
+
+
+def analyze_candidate(c15, c5, context, peer_confirmations=0, peer_total=0, market_type="FUTURES"):
+    """Returns a fully explained signal dict or None. Requires closed candles."""
+    if min(len(c15), len(c5)) < 120 or not context:
+        return None
+    price = c15[-1]["close"]
+    a15, a5 = atr(c15), atr(c5)
+    if not a15 or not a5 or price <= 0:
+        return None
+
+    c15close = [c["close"] for c in c15]
+    c5close = [c["close"] for c in c5]
+    e20_15, e50_15 = ema(c15close,20), ema(c15close,50)
+    e20_5, e50_5 = ema(c5close,20), ema(c5close,50)
+    r15, r5 = rsi(c15close), rsi(c5close)
+    if None in (e20_15,e50_15,e20_5,e50_5,r15,r5):
+        return None
+
+    trend15, last_high, last_low = structure(c15)
+    supports, resistances, htf_trends = _htf_levels(context)
+    # Use only the nearest structural zones around current price.
+    support_candidates = _nearest(supports + [x[1] for x in pivots(c5)[1]], price, "below")
+    resistance_candidates = _nearest(resistances + [x[1] for x in pivots(c5)[0]], price, "above")
+    nearest_support = support_candidates[0] if support_candidates else None
+    nearest_resistance = resistance_candidates[0] if resistance_candidates else None
+
+    vol_avg = sum(c["volume"] for c in c15[-21:-1]) / 20
+    vol_ratio = c15[-1]["volume"] / vol_avg if vol_avg > 0 else 0
+    candle5 = c5[-1]
+    body5 = abs(candle5["close"] - candle5["open"])
+    bullish5 = candle5["close"] > candle5["open"] and body5 >= 0.15*a5 and candle5["close"] > e20_5
+    bearish5 = candle5["close"] < candle5["open"] and body5 >= 0.15*a5 and candle5["close"] < e20_5
+
+    # Entry must be near a real lower-timeframe swing zone, not in the middle of a range.
+    long_zone_ok = nearest_support is not None and 0 <= (price-nearest_support) <= 1.25*a5
+    short_zone_ok = nearest_resistance is not None and 0 <= (nearest_resistance-price) <= 1.25*a5
+
+    # Higher timeframe directional alignment. Neutral context is not treated as confirmation.
+    bullish_htf = sum(t == "BULLISH" for t in htf_trends)
+    bearish_htf = sum(t == "BEARISH" for t in htf_trends)
+    peer_ratio = (peer_confirmations / peer_total) if peer_total else 0.0
+
+    candidates = []
+    directions = ("LONG",) if str(market_type).upper() == "SPOT" else ("LONG", "SHORT")
+    for direction in directions:
+        score, reasons = 0, []
+        if direction == "LONG":
+            if e20_15 > e50_15 and price > e20_15:
+                score += 15; reasons.append("ساختار EMA در 15M صعودی")
+            if trend15 == "BULLISH":
+                score += 15; reasons.append("ساختار سقف و کف صعودی در 15M")
+            if bullish_htf:
+                score += min(15, 5*bullish_htf); reasons.append(f"هم‌جهتی {bullish_htf} تایم‌فریم بالاتر")
+            if long_zone_ok:
+                score += 15; reasons.append("ورود نزدیک حمایت/تقاضای تایم پایین")
+            if bullish5:
+                score += 15; reasons.append("کندل برگشتی و بازپس‌گیری EMA20 در 5M")
+            if 48 <= r15 <= 68 and r5 < 72:
+                score += 8; reasons.append("RSI بدون اشباع خرید شدید")
+            if vol_ratio >= 1.2:
+                score += 7; reasons.append(f"حجم نسبی {vol_ratio:.2f}x")
+            if peer_total and peer_ratio >= 0.5:
+                score += 10; reasons.append(f"تأیید قیمت از {peer_confirmations}/{peer_total} صرافی همتا")
+            if not (e20_15 > e50_15 and long_zone_ok and bullish5):
+                continue
+        else:
+            if e20_15 < e50_15 and price < e20_15:
+                score += 15; reasons.append("ساختار EMA در 15M نزولی")
+            if trend15 == "BEARISH":
+                score += 15; reasons.append("ساختار سقف و کف نزولی در 15M")
+            if bearish_htf:
+                score += min(15, 5*bearish_htf); reasons.append(f"هم‌جهتی {bearish_htf} تایم‌فریم بالاتر")
+            if short_zone_ok:
+                score += 15; reasons.append("ورود نزدیک مقاومت/عرضه تایم پایین")
+            if bearish5:
+                score += 15; reasons.append("کندل برگشتی و از دست‌رفتن EMA20 در 5M")
+            if 32 <= r15 <= 52 and r5 > 28:
+                score += 8; reasons.append("RSI بدون اشباع فروش شدید")
+            if vol_ratio >= 1.2:
+                score += 7; reasons.append(f"حجم نسبی {vol_ratio:.2f}x")
+            if peer_total and peer_ratio >= 0.5:
+                score += 10; reasons.append(f"تأیید قیمت از {peer_confirmations}/{peer_total} صرافی همتا")
+            if not (e20_15 < e50_15 and short_zone_ok and bearish5):
+                continue
+
+        if score < MIN_SCORE:
+            continue
+
+        entry = price
+        if direction == "LONG":
+            zone = nearest_support
+            stop = min(zone - 0.25*a5, entry - 1.0*a5)
+            risk = entry-stop
+            entry2 = min(entry, max(zone + 0.10*a5, entry - 0.50*a5))
+            levels = _nearest(resistances, entry, "above")
+            # Targets must be actual higher-timeframe pivot resistance levels.
+            targets = [x for x in levels if x-entry >= risk*0.8][:4]
+            if len(targets) < 4:
+                continue
+        else:
+            zone = nearest_resistance
+            stop = max(zone + 0.25*a5, entry + 1.0*a5)
+            risk = stop-entry
+            entry2 = max(entry, min(zone - 0.10*a5, entry + 0.50*a5))
+            levels = _nearest(supports, entry, "below")
+            targets = [x for x in levels if entry-x >= risk*0.8][:4]
+            if len(targets) < 4:
+                continue
+
+        if risk <= 0 or risk/entry > 0.04:
+            continue
+        # Require targets to be ordered and avoid duplicate/near-identical levels.
+        clean = []
+        for target in targets:
+            if not clean or abs(target-clean[-1])/entry > 0.002:
+                clean.append(target)
+        if len(clean) < 4:
+            continue
+
+        candidates.append({
+            "direction": direction, "score": min(100, score),
+            "entry": entry, "entry2": entry2, "stop": stop, "targets": clean,
+            "suggested_leverage": max(1, min(5, int(0.02 / (risk / entry)))),
+            "support": nearest_support, "resistance": nearest_resistance,
+            "rsi_15m": r15, "rsi_5m": r5, "volume_ratio": vol_ratio,
+            "trend_15m": trend15, "htf_trends": htf_trends,
+            "entry_time": c5[-1]["time"], "signal_time": c15[-1]["time"],
+            "reasons": reasons, "peer_confirmations": peer_confirmations,
+            "peer_total": peer_total,
+        })
+    return max(candidates, key=lambda x:x["score"]) if candidates else None

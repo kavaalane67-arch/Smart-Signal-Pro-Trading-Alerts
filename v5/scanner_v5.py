@@ -1,0 +1,159 @@
+"""Public-market-data adapter for Smart Signal Pro V5.
+
+Uses CCXT unified public endpoints only. No API keys or trading permissions.
+Exchange availability is runtime-dependent; failed exchanges are skipped.
+"""
+from __future__ import annotations
+import time
+import ccxt
+
+TIMEFRAME_CANDIDATE = "15m"
+TIMEFRAME_ENTRY = "5m"
+TIMEFRAME_CONTEXT = ("1h", "4h", "1d")
+CANDLE_LIMIT = 240
+MIN_QUOTE_TURNOVER = 2_000_000
+MAX_SYMBOLS_PER_EXCHANGE = 35
+REQUEST_TIMEOUT_MS = 15_000
+
+# Prefer major venues; CCXT IDs are used, not marketing names.
+EXCHANGE_IDS = (
+    "binanceusdm", "bybit", "okx", "gateio", "bitget",
+    "weex", "bingx", "kucoinfutures", "mexc"
+)
+SPOT_EXCHANGE_IDS = (
+    "binance", "bybit", "okx", "gateio", "bitget",
+    "weex", "bingx", "kucoin", "mexc"
+)
+
+def _new_exchange(exchange_id, market_type="swap"):
+    cls = getattr(ccxt, exchange_id, None)
+    if cls is None:
+        raise RuntimeError(f"CCXT exchange id unavailable: {exchange_id}")
+    options = {"defaultType": market_type}
+    if exchange_id == "binanceusdm":
+        options["defaultType"] = "future"
+    ex = cls({
+        "enableRateLimit": True,
+        "timeout": REQUEST_TIMEOUT_MS,
+        "options": options,
+    })
+    return ex
+
+def _is_usdt_linear_swap(market):
+    return bool(
+        market.get("active", True)
+        and market.get("swap")
+        and market.get("linear")
+        and market.get("quote") == "USDT"
+        and market.get("settle") == "USDT"
+    )
+
+def load_exchange_universe(exchange_id, market_type="swap"):
+    ex = _new_exchange(exchange_id, market_type)
+    markets = ex.load_markets()
+    if not ex.has.get("fetchTickers"):
+        raise RuntimeError("fetchTickers unsupported")
+    tickers = ex.fetch_tickers()
+    candidates = []
+    for symbol, market in markets.items():
+        eligible = _is_usdt_linear_swap(market) if market_type == "swap" else bool(
+            market.get("active", True) and market.get("spot")
+            and market.get("quote") == "USDT"
+        )
+        if not eligible:
+            continue
+        ticker = tickers.get(symbol) or {}
+        quote_volume = ticker.get("quoteVolume")
+        last = ticker.get("last")
+        try:
+            quote_volume = float(quote_volume or 0)
+            last = float(last or 0)
+        except (TypeError, ValueError):
+            continue
+        if last <= 0 or quote_volume < MIN_QUOTE_TURNOVER:
+            continue
+        candidates.append({
+            "exchange_id": exchange_id,
+            "exchange": ex.name,
+            "market_type": "FUTURES" if market_type == "swap" else "SPOT",
+            "symbol": symbol,
+            "base": market.get("base"),
+            "quote_volume": quote_volume,
+            "last": last,
+        })
+    candidates.sort(key=lambda x: x["quote_volume"], reverse=True)
+    return ex, candidates[:MAX_SYMBOLS_PER_EXCHANGE]
+
+def fetch_candles(ex, symbol, timeframe, limit=CANDLE_LIMIT):
+    if not ex.has.get("fetchOHLCV"):
+        raise RuntimeError(f"{ex.id}: OHLCV unsupported")
+    if timeframe not in (ex.timeframes or {}):
+        raise RuntimeError(f"{ex.id}: timeframe {timeframe} unsupported")
+    rows = ex.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
+    if not rows or len(rows) < 120:
+        raise RuntimeError(f"{ex.id}: insufficient {timeframe} candles ({len(rows) if rows else 0})")
+    now_ms = ex.milliseconds()
+    duration_ms = {
+        "5m": 300_000, "15m": 900_000, "1h": 3_600_000,
+        "4h": 14_400_000, "1d": 86_400_000,
+    }[timeframe]
+    candles = []
+    for row in rows:
+        if len(row) < 6 or row[0] + duration_ms > now_ms:
+            continue  # drop still-forming candle
+        try:
+            candles.append({
+                "time": int(row[0]), "open": float(row[1]),
+                "high": float(row[2]), "low": float(row[3]),
+                "close": float(row[4]), "volume": float(row[5]),
+            })
+        except (TypeError, ValueError):
+            continue
+    candles.sort(key=lambda x: x["time"])
+    dedup = {c["time"]: c for c in candles}
+    candles = list(dedup.values())
+    if len(candles) < 120:
+        raise RuntimeError(f"{ex.id}: only {len(candles)} closed candles")
+    # Reject gaps rather than silently calculating indicators on broken data.
+    gaps = sum(
+        1 for a, b in zip(candles, candles[1:])
+        if b["time"] - a["time"] != duration_ms
+    )
+    if gaps:
+        raise RuntimeError(f"{ex.id}: {gaps} gaps in {timeframe} candles")
+    return candles[-CANDLE_LIMIT:]
+
+def create_exchange_pool():
+    pool, universes, errors = {}, [], []
+    for exchange_id in EXCHANGE_IDS:
+        try:
+            ex, coins = load_exchange_universe(exchange_id)
+            if coins:
+                pool[exchange_id] = ex
+                universes.extend(coins)
+                print(f"EXCHANGE OK {exchange_id}: {len(coins)} USDT swaps")
+            else:
+                errors.append(f"{exchange_id}: no eligible swaps")
+        except Exception as exc:
+            errors.append(f"{exchange_id}: {str(exc)[:160]}")
+            print(f"EXCHANGE SKIP {exchange_id}: {str(exc)[:160]}")
+    if not pool:
+        raise RuntimeError("No exchange returned an eligible public futures market")
+    return pool, universes, errors
+
+
+def create_spot_exchange_pool():
+    pool, universes, errors = {}, [], []
+    for exchange_id in SPOT_EXCHANGE_IDS:
+        try:
+            ex, coins = load_exchange_universe(exchange_id, "spot")
+            if coins:
+                pool[exchange_id] = ex
+                universes.extend(coins)
+                print(f"SPOT EXCHANGE OK {exchange_id}: {len(coins)} USDT pairs")
+            else:
+                errors.append(f"{exchange_id}: no eligible spot pairs")
+        except Exception as exc:
+            errors.append(f"{exchange_id}: {str(exc)[:160]}")
+            print(f"SPOT EXCHANGE SKIP {exchange_id}: {str(exc)[:160]}")
+    return pool, universes, errors
