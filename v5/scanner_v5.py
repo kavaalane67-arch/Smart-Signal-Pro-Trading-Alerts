@@ -84,6 +84,39 @@ def load_exchange_universe(exchange_id, market_type="swap"):
     candidates.sort(key=lambda x: x["quote_volume"], reverse=True)
     return ex, candidates[:MAX_SYMBOLS_PER_EXCHANGE]
 
+def fetch_live_price(ex, symbol, expected_market_type):
+    """Fetch the latest ticker from the exact exchange instance and exact CCXT symbol."""
+    market = ex.market(symbol)
+    expected = str(expected_market_type).upper()
+    if expected == "FUTURES":
+        if not (market.get("swap") and market.get("linear") and market.get("quote") == "USDT" and market.get("settle") == "USDT"):
+            raise RuntimeError("Live-price market mismatch: expected USDT linear perpetual")
+    elif expected == "SPOT":
+        if not market.get("spot") or market.get("quote") != "USDT":
+            raise RuntimeError("Live-price market mismatch: expected USDT spot")
+    else:
+        raise RuntimeError(f"Unsupported market type for live-price check: {expected}")
+
+    ticker = ex.fetch_ticker(symbol)
+    price = ticker.get("last")
+    if price is None:
+        price = ticker.get("close")
+    try:
+        price = float(price)
+    except (TypeError, ValueError):
+        raise RuntimeError("Exchange returned no valid live last price")
+    if not price > 0:
+        raise RuntimeError("Exchange returned non-positive live price")
+
+    # When the venue supplies a timestamp, reject clearly stale ticker data.
+    stamp = ticker.get("timestamp")
+    if stamp is not None:
+        age_ms = ex.milliseconds() - int(stamp)
+        if age_ms > 180_000 or age_ms < -30_000:
+            raise RuntimeError(f"Stale/future ticker timestamp ({age_ms} ms)")
+    return price
+
+
 def fetch_candles(ex, symbol, timeframe, limit=CANDLE_LIMIT):
     if not ex.has.get("fetchOHLCV"):
         raise RuntimeError(f"{ex.id}: OHLCV unsupported")

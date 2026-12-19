@@ -113,6 +113,40 @@ def select_structural_targets(levels, entry, risk, direction, nearest_obstacle=N
     return selected if len(selected) == 4 else []
 
 
+
+def validate_live_price(signal, live_price):
+    """Final pre-alert gate: live price must still be inside the planned entry zone."""
+    try:
+        price = float(live_price)
+        entry = float(signal["entry"])
+        entry2 = float(signal["entry2"])
+        stop = float(signal["stop"])
+    except (KeyError, TypeError, ValueError):
+        return False, "داده قیمت یا محدوده ورود نامعتبر است"
+    if not all(math.isfinite(x) and x > 0 for x in (price, entry, entry2, stop)):
+        return False, "قیمت زنده یا سطوح سیگنال نامعتبر است"
+
+    direction = str(signal.get("direction", "")).upper()
+    if direction == "LONG":
+        if not stop < entry2 <= entry:
+            return False, "ترتیب ورود و حد ضرر خرید نامعتبر است"
+        if price <= stop:
+            return False, "قیمت زنده به حد ضرر خرید رسیده یا از آن عبور کرده است"
+        if price < entry2 or price > entry:
+            return False, "قیمت زنده خارج از محدوده ورود خرید است؛ از تعقیب قیمت جلوگیری شد"
+        return True, "قیمت زنده داخل محدوده ورود خرید و بالاتر از حد ضرر است"
+
+    if direction == "SHORT":
+        if not entry <= entry2 < stop:
+            return False, "ترتیب ورود و حد ضرر فروش نامعتبر است"
+        if price >= stop:
+            return False, "قیمت زنده به حد ضرر فروش رسیده یا از آن عبور کرده است"
+        if price < entry or price > entry2:
+            return False, "قیمت زنده خارج از محدوده ورود فروش است؛ از تعقیب قیمت جلوگیری شد"
+        return True, "قیمت زنده داخل محدوده ورود فروش و پایین‌تر از حد ضرر است"
+
+    return False, "جهت سیگنال نامعتبر است"
+
 def analyze_candidate(c15, c5, context, peer_confirmations=0, peer_total=0, market_type="FUTURES"):
     """Returns a fully explained signal dict or None. Requires closed candles."""
     if min(len(c15), len(c5)) < 120 or not context:

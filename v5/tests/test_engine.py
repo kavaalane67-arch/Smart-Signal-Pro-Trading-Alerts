@@ -1,5 +1,5 @@
 import unittest
-from signal_engine_v5 import ema, rsi, atr, pivots, structure, select_structural_targets
+from signal_engine_v5 import ema, rsi, atr, pivots, structure, select_structural_targets, validate_live_price
 
 def make_candles(n=240):
     rows=[]
@@ -58,6 +58,34 @@ class EngineTests(unittest.TestCase):
         )
         self.assertEqual(len(targets), 4)
         self.assertEqual(targets, sorted(targets, reverse=True))
+
+    def test_live_long_rejects_price_below_stop(self):
+        signal = {"direction":"LONG", "entry":66.48, "entry2":66.40, "stop":66.31}
+        ok, reason = validate_live_price(signal, 65.78)
+        self.assertFalse(ok)
+        self.assertIn("حد ضرر", reason)
+
+    def test_live_long_accepts_price_inside_entry_zone(self):
+        signal = {"direction":"LONG", "entry":100.0, "entry2":99.5, "stop":99.0}
+        self.assertTrue(validate_live_price(signal, 99.8)[0])
+
+    def test_live_long_rejects_chasing_above_entry(self):
+        signal = {"direction":"LONG", "entry":100.0, "entry2":99.5, "stop":99.0}
+        self.assertFalse(validate_live_price(signal, 100.2)[0])
+
+    def test_live_short_rejects_price_above_stop(self):
+        signal = {"direction":"SHORT", "entry":100.0, "entry2":100.5, "stop":101.0}
+        ok, reason = validate_live_price(signal, 101.2)
+        self.assertFalse(ok)
+        self.assertIn("حد ضرر", reason)
+
+    def test_live_short_accepts_price_inside_entry_zone(self):
+        signal = {"direction":"SHORT", "entry":100.0, "entry2":100.5, "stop":101.0}
+        self.assertTrue(validate_live_price(signal, 100.3)[0])
+
+    def test_live_price_rejects_outside_entry_zone(self):
+        signal = {"direction":"SHORT", "entry":100.0, "entry2":100.5, "stop":101.0}
+        self.assertFalse(validate_live_price(signal, 99.8)[0])
 
     def test_structure_is_known_value(self):
         trend, high, low=structure(make_candles())

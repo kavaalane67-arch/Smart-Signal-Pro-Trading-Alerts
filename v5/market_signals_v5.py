@@ -3,9 +3,9 @@ from pathlib import Path
 from collections import defaultdict
 from scanner_v5 import (
     create_exchange_pool, create_spot_exchange_pool, fetch_candles,
-    TIMEFRAME_CANDIDATE, TIMEFRAME_ENTRY, TIMEFRAME_CONTEXT
+    TIMEFRAME_CANDIDATE, TIMEFRAME_ENTRY, TIMEFRAME_CONTEXT, fetch_live_price
 )
-from signal_engine_v5 import analyze_candidate
+from signal_engine_v5 import analyze_candidate, validate_live_price
 from telegram_alerts_v5 import send_message
 
 STATE = Path("state_v5")
@@ -27,7 +27,7 @@ def save_json(path, data):
     tmp.write_text(json.dumps(data, ensure_ascii=False))
     tmp.replace(path)
 
-def format_alert(exchange_name, symbol, item_market, result):
+def format_alert(exchange_name, symbol, item_market, result, live_price):
     d = result["direction"]
     direction = "خرید" if d == "LONG" else "فروش"
     market_label = "نقدی (اسپات)" if item_market == "SPOT" else "قراردادی (فیوچرز)"
@@ -49,6 +49,7 @@ def format_alert(exchange_name, symbol, item_market, result):
         f"🧭 جهت معامله: {direction}\n"
         f"⭐ امتیاز: {result['score']}/100\n\n"
         "⏱ تایم‌فریم تشخیص: ۱۵ دقیقه | بررسی ورود: ۵ دقیقه\n"
+        f"💹 قیمت زنده تأییدشده: {live_price:.10g}\n"
         f"📍 محدوده ورود اول: {result['entry']:.10g}\n"
         f"📍 محدوده ورود دوم: {result['entry2']:.10g}\n"
         f"🛑 حد ضرر: {result['stop']:.10g}\n"
@@ -158,23 +159,40 @@ def main():
         if key not in best or result["score"] > best[key][1]["score"]:
             best[key] = (item, result)
 
+    # Carry candidates forward; the exact live-price gate runs inside the send loop,
+    # immediately before each Telegram request (not earlier during batch preparation).
     alerts = []
     for key, (item, result) in sorted(best.items(), key=lambda kv: kv[1][1]["score"], reverse=True):
         fingerprint = f"{result['signal_time']}:{result['entry_time']}:{result['direction']}:{result['score']}"
         if sent_map.get(key) == fingerprint:
             continue
-        alerts.append((key, fingerprint, format_alert(item["exchange"], item["symbol"], item["market_type"], result)))
+        alerts.append((key, fingerprint, item, result))
 
     sent = 0
-    for key, fingerprint, message in alerts[:MAX_MESSAGES_PER_RUN]:
+    for key, fingerprint, item, result in alerts:
+        if sent >= MAX_MESSAGES_PER_RUN:
+            break
+        ex = pool.get((item["market_type"], item["exchange_id"]))
+        if ex is None:
+            print("LIVE PRICE SKIP", key, "exact exchange instance unavailable")
+            continue
         try:
+            # Exact same venue, exact same symbol, exact same SPOT/FUTURES market.
+            live_price = fetch_live_price(ex, item["symbol"], item["market_type"])
+            valid, reason = validate_live_price(result, live_price)
+            if not valid:
+                print("SIGNAL INVALIDATED", key, "live=", live_price, "reason=", reason)
+                continue
+            message = format_alert(
+                item["exchange"], item["symbol"], item["market_type"], result, live_price
+            )
             send_message(message)
             sent_map[key] = fingerprint
             sent += 1
-            print("TELEGRAM SENT", key)
+            print("TELEGRAM SENT", key, "live=", live_price)
             time.sleep(0.5)
         except Exception as exc:
-            print("TELEGRAM ERROR", key, str(exc)[:140])
+            print("LIVE PRICE / TELEGRAM ERROR", key, str(exc)[:160])
 
     if len(sent_map) > 6000:
         sent_map = dict(list(sent_map.items())[-4500:])
