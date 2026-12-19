@@ -1,5 +1,5 @@
 import unittest
-from signal_engine_v5 import ema, rsi, atr, pivots, structure
+from signal_engine_v5 import ema, rsi, atr, pivots, structure, select_structural_targets
 
 def make_candles(n=240):
     rows=[]
@@ -31,6 +31,33 @@ class EngineTests(unittest.TestCase):
         highs,lows=pivots(make_candles())
         self.assertIsInstance(highs,list)
         self.assertIsInstance(lows,list)
+
+
+    def test_targets_reject_extreme_outlier(self):
+        # A 47% distant target must never be accepted as part of the target ladder.
+        targets = select_structural_targets(
+            [100.5, 101.5, 102.5, 103.5, 147.6],
+            entry=100.0, risk=0.4, direction="LONG"
+        )
+        self.assertEqual(len(targets), 4)
+        self.assertNotIn(147.6, targets)
+
+    def test_targets_are_ordered_and_within_eight_percent(self):
+        targets = select_structural_targets(
+            [100.5, 101.2, 102.0, 103.0, 110.0],
+            entry=100.0, risk=0.4, direction="LONG"
+        )
+        self.assertEqual(len(targets), 4)
+        self.assertEqual(targets, sorted(targets))
+        self.assertTrue(all((x-100.0)/100.0 <= 0.08 for x in targets))
+
+    def test_short_targets_are_descending(self):
+        targets = select_structural_targets(
+            [96.5, 97.5, 98.5, 99.5],
+            entry=100.0, risk=0.4, direction="SHORT"
+        )
+        self.assertEqual(len(targets), 4)
+        self.assertEqual(targets, sorted(targets, reverse=True))
 
     def test_structure_is_known_value(self):
         trend, high, low=structure(make_candles())

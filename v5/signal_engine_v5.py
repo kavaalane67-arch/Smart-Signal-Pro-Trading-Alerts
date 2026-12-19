@@ -78,6 +78,39 @@ def _htf_levels(context):
     return supports, resistances, trends
 
 MIN_SCORE = 70
+# Reject distant/unreliable structural levels instead of inventing targets.
+MAX_TARGET_DISTANCE_PCT = 0.08
+MIN_TARGET_GAP_PCT = 0.0015
+
+
+def select_structural_targets(levels, entry, risk, direction, nearest_obstacle=None):
+    """Select four ordered, distinct HTF pivot levels within a sane price envelope."""
+    if entry <= 0 or risk <= 0:
+        return []
+    clean_levels = sorted(set(float(x) for x in levels if x and x > 0))
+    if direction == "LONG":
+        candidates = [
+            x for x in clean_levels
+            if x > entry and (x-entry) >= risk*0.8
+            and (x-entry)/entry <= MAX_TARGET_DISTANCE_PCT
+            and (nearest_obstacle is None or x >= nearest_obstacle)
+        ]
+    else:
+        candidates = [
+            x for x in clean_levels
+            if x < entry and (entry-x) >= risk*0.8
+            and (entry-x)/entry <= MAX_TARGET_DISTANCE_PCT
+            and (nearest_obstacle is None or x <= nearest_obstacle)
+        ]
+        candidates.reverse()
+
+    selected = []
+    for level in candidates:
+        if not selected or abs(level-selected[-1])/entry >= MIN_TARGET_GAP_PCT:
+            selected.append(level)
+        if len(selected) == 4:
+            break
+    return selected if len(selected) == 4 else []
 
 
 def analyze_candidate(c15, c5, context, peer_confirmations=0, peer_total=0, market_type="FUTURES"):
@@ -173,19 +206,24 @@ def analyze_candidate(c15, c5, context, peer_confirmations=0, peer_total=0, mark
             stop = min(zone - 0.25*a5, entry - 1.0*a5)
             risk = entry-stop
             entry2 = min(entry, max(zone + 0.10*a5, entry - 0.50*a5))
-            levels = _nearest(resistances, entry, "above")
-            # Targets must be actual higher-timeframe pivot resistance levels.
-            targets = [x for x in levels if x-entry >= risk*0.8][:4]
-            if len(targets) < 4:
+            # All four targets must be real 1H/4H/1D pivot resistances,
+            # ordered, distinct, risk-adjusted, and no more than 8% away.
+            targets = select_structural_targets(
+                resistances, entry, risk, "LONG", nearest_obstacle=nearest_resistance
+            )
+            if len(targets) != 4 or nearest_resistance is None:
                 continue
         else:
             zone = nearest_resistance
             stop = max(zone + 0.25*a5, entry + 1.0*a5)
             risk = stop-entry
             entry2 = max(entry, min(zone - 0.10*a5, entry + 0.50*a5))
-            levels = _nearest(supports, entry, "below")
-            targets = [x for x in levels if entry-x >= risk*0.8][:4]
-            if len(targets) < 4:
+            # All four targets must be real 1H/4H/1D pivot supports,
+            # ordered, distinct, risk-adjusted, and no more than 8% away.
+            targets = select_structural_targets(
+                supports, entry, risk, "SHORT", nearest_obstacle=nearest_support
+            )
+            if len(targets) != 4 or nearest_support is None:
                 continue
 
         if risk <= 0 or risk/entry > 0.04:
@@ -201,7 +239,11 @@ def analyze_candidate(c15, c5, context, peer_confirmations=0, peer_total=0, mark
         candidates.append({
             "direction": direction, "score": min(100, score),
             "entry": entry, "entry2": entry2, "stop": stop, "targets": clean,
-            "suggested_leverage": max(1, min(5, int(0.02 / (risk / entry)))),
+            "suggested_leverage": (
+                max(1, min(5, int(0.02 / (risk / entry))))
+                if str(market_type).upper() in ("FUTURES", "SWAP") else None
+            ),
+            "market_type": str(market_type).upper(),
             "support": nearest_support, "resistance": nearest_resistance,
             "rsi_15m": r15, "rsi_5m": r5, "volume_ratio": vol_ratio,
             "trend_15m": trend15, "htf_trends": htf_trends,

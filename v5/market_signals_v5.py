@@ -29,30 +29,38 @@ def save_json(path, data):
 
 def format_alert(exchange_name, symbol, item_market, result):
     d = result["direction"]
-    direction = "خرید / LONG" if d == "LONG" else "فروش / SHORT"
+    direction = "خرید" if d == "LONG" else "فروش"
+    market_label = "نقدی (اسپات)" if item_market == "SPOT" else "قراردادی (فیوچرز)"
     targets = result["targets"]
-    target_text = "\n".join(f"🎯 TP{i}: {v:.10g}" for i, v in enumerate(targets, 1))
+    target_text = "\n".join(
+        f"🎯 هدف {i}: {v:.10g}" for i, v in enumerate(targets, 1)
+    )
     reasons = "\n".join("• " + x for x in result["reasons"])
+    leverage_line = ""
+    if item_market == "FUTURES":
+        leverage = result.get("suggested_leverage")
+        if leverage:
+            leverage_line = f"⚖️ اهرم پیشنهادی اولیه: حداکثر {leverage} برابر (متناسب با فاصله حد ضرر)\n"
     return (
-        "🚨 SMART SIGNAL PRO V5\n\n"
-        f"🏦 منبع اصلی: {exchange_name}\n"
+        "🚨 سیگنال هوشمند SMART SIGNAL PRO V5\n\n"
+        f"🏦 صرافی اصلی: {exchange_name}\n"
         f"🪙 نماد: {symbol}\n"
-        f"📊 بازار: {'USDT-M FUTURES' if item_market == 'FUTURES' else 'SPOT'}\n"
-        f"🧭 جهت: {direction}\n"
+        f"📊 نوع بازار: {market_label}\n"
+        f"🧭 جهت معامله: {direction}\n"
         f"⭐ امتیاز: {result['score']}/100\n\n"
-        f"⏱ تشخیص: 15M | تأیید ورود: 5M\n"
-        f"📍 ورود 1: {result['entry']:.10g}\n"
-        f"📍 ورود 2: {result['entry2']:.10g}\n"
+        "⏱ تایم‌فریم تشخیص: ۱۵ دقیقه | بررسی ورود: ۵ دقیقه\n"
+        f"📍 محدوده ورود اول: {result['entry']:.10g}\n"
+        f"📍 محدوده ورود دوم: {result['entry2']:.10g}\n"
         f"🛑 حد ضرر: {result['stop']:.10g}\n"
-        f"⚖️ اهرم پیشنهادی اولیه: حداکثر {result['suggested_leverage']}x (با توجه به فاصله حدضرر)\n"
+        f"{leverage_line}"
         f"{target_text}\n\n"
-        f"حمایت نزدیک: {result['support']:.10g}\n"
-        f"مقاومت نزدیک: {result['resistance']:.10g}\n"
-        f"RSI 15M: {result['rsi_15m']:.1f} | RSI 5M: {result['rsi_5m']:.1f}\n"
-        f"حجم نسبی 15M: {result['volume_ratio']:.2f}x\n"
-        f"تأیید همتا: {result['peer_confirmations']}/{result['peer_total']}\n\n"
-        f"دلایل:\n{reasons}\n\n"
-        "⚠️ قیمت ورود، حدضرر و اهداف بر اساس آخرین کندل بسته‌شده‌اند؛ قبل از سفارش قیمت زنده را کنترل کن. "
+        f"🟢 حمایت نزدیک: {result['support']:.10g}\n"
+        f"🔴 مقاومت نزدیک: {result['resistance']:.10g}\n"
+        f"RSI پانزده دقیقه: {result['rsi_15m']:.1f} | RSI پنج دقیقه: {result['rsi_5m']:.1f}\n"
+        f"حجم نسبی پانزده دقیقه: {result['volume_ratio']:.2f} برابر\n"
+        f"تأیید صرافی‌های همتا: {result['peer_confirmations']}/{result['peer_total']}\n\n"
+        f"دلایل صدور سیگنال:\n{reasons}\n\n"
+        "⚠️ قیمت‌ها بر اساس آخرین کندل بسته‌شده‌اند؛ پیش از سفارش، قیمت زنده و کارمزد را بررسی کن. "
         "این پیام توصیه یا تضمین سود نیست."
     )
 
