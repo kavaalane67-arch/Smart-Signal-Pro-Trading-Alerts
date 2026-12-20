@@ -17,11 +17,11 @@ REQUEST_TIMEOUT_MS = 15_000
 
 # Prefer major venues; CCXT IDs are used, not marketing names.
 EXCHANGE_IDS = (
-    "binanceusdm", "bybit", "okx", "gateio", "bitget",
+    "okx", "gateio", "bitget",
     "weex", "bingx", "kucoinfutures", "mexc"
 )
 SPOT_EXCHANGE_IDS = (
-    "binance", "bybit", "okx", "gateio", "bitget",
+    "okx", "gateio", "bitget",
     "weex", "bingx", "kucoin", "mexc"
 )
 
@@ -30,8 +30,6 @@ def _new_exchange(exchange_id, market_type="swap"):
     if cls is None:
         raise RuntimeError(f"CCXT exchange id unavailable: {exchange_id}")
     options = {"defaultType": market_type}
-    if exchange_id == "binanceusdm":
-        options["defaultType"] = "future"
     ex = cls({
         "enableRateLimit": True,
         "timeout": REQUEST_TIMEOUT_MS,

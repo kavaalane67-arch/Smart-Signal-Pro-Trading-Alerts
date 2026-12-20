@@ -84,35 +84,75 @@ MIN_TARGET_GAP_PCT = 0.0015
 
 
 def select_structural_targets(levels, entry, risk, direction, nearest_obstacle=None):
-    """Select four ordered, distinct HTF pivot levels within a sane price envelope."""
+    """
+    Prefer real HTF pivots; fill missing targets with risk-based R levels.
+    Never place targets beyond the nearest opposing obstacle.
+    """
     if entry <= 0 or risk <= 0:
         return []
-    clean_levels = sorted(set(float(x) for x in levels if x and x > 0))
-    if direction == "LONG":
-        candidates = [
-            x for x in clean_levels
-            if x > entry and (x-entry) >= risk*0.8
-            and (x-entry)/entry <= MAX_TARGET_DISTANCE_PCT
-            and (nearest_obstacle is None or x >= nearest_obstacle)
-        ]
-    else:
-        candidates = [
-            x for x in clean_levels
-            if x < entry and (entry-x) >= risk*0.8
-            and (entry-x)/entry <= MAX_TARGET_DISTANCE_PCT
-            and (nearest_obstacle is None or x <= nearest_obstacle)
-        ]
-        candidates.reverse()
 
+    direction = str(direction).upper()
+    if direction not in ("LONG", "SHORT"):
+        return []
+
+    obstacle = None
+    if nearest_obstacle is not None:
+        try:
+            obstacle = float(nearest_obstacle)
+        except (TypeError, ValueError):
+            return []
+        if not math.isfinite(obstacle) or obstacle <= 0:
+            return []
+        if direction == "LONG" and obstacle <= entry:
+            return []
+        if direction == "SHORT" and obstacle >= entry:
+            return []
+
+    clean_levels = sorted(set(
+        float(x) for x in levels
+        if x is not None and math.isfinite(float(x)) and float(x) > 0
+    ))
+
+    def is_valid_target(x):
+        distance = (x - entry) if direction == "LONG" else (entry - x)
+        if distance < risk * 0.8:
+            return False
+        if distance / entry > MAX_TARGET_DISTANCE_PCT:
+            return False
+        if direction == "LONG" and x <= entry:
+            return False
+        if direction == "SHORT" and x >= entry:
+            return False
+        if obstacle is not None:
+            if direction == "LONG" and x > obstacle:
+                return False
+            if direction == "SHORT" and x < obstacle:
+                return False
+        return True
+
+    # Real higher-timeframe pivot levels have priority.
+    pivots_valid = [x for x in clean_levels if is_valid_target(x)]
+
+    # Risk-based fallback levels fill missing pivot targets.
+    r_multiples = (1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0)
+    fallback = []
+    for multiple in r_multiples:
+        x = entry + risk * multiple if direction == "LONG" else entry - risk * multiple
+        if is_valid_target(x):
+            fallback.append(x)
+
+    # Keep pivots first, then add fallback levels only when needed.
     selected = []
-    for level in candidates:
-        if not selected or abs(level-selected[-1])/entry >= MIN_TARGET_GAP_PCT:
+    for level in pivots_valid + fallback:
+        if all(abs(level - old) / entry >= MIN_TARGET_GAP_PCT for old in selected):
             selected.append(level)
         if len(selected) == 4:
             break
-    return selected if len(selected) == 4 else []
 
+    if len(selected) < 4:
+        return []
 
+    return sorted(selected, reverse=(direction == "SHORT"))
 
 def validate_live_price(signal, live_price):
     """Final pre-alert gate: live price must still be inside the planned entry zone."""
