@@ -5,7 +5,7 @@ from scanner_v5 import (
     create_exchange_pool, create_spot_exchange_pool, fetch_candles,
     TIMEFRAME_CANDIDATE, TIMEFRAME_ENTRY, TIMEFRAME_CONTEXT, fetch_live_price
 )
-from signal_engine_v5 import analyze_candidate, validate_live_price
+from signal_engine_v5 import analyze_candidate, validate_live_price, ema
 from telegram_alerts_v5 import send_message
 
 STATE = Path("state_v5")
@@ -206,27 +206,85 @@ def main():
     for key, fingerprint, item, result in alerts:
         if sent >= MAX_MESSAGES_PER_RUN:
             break
+
         ex = pool.get((item["market_type"], item["exchange_id"]))
         if ex is None:
-            print("LIVE PRICE SKIP", key, "exact exchange instance unavailable")
+            print("LIVE REANALYSIS SKIP", key, "exact exchange instance unavailable")
             continue
+
         try:
-            # Exact same venue, exact same symbol, exact same SPOT/FUTURES market.
-            live_price = fetch_live_price(ex, item["symbol"], item["market_type"])
-            valid, reason = validate_live_price(result, live_price)
-            if not valid:
-                print("SIGNAL INVALIDATED", key, "live=", live_price, "reason=", reason)
+            # Rebuild the signal using fresh, closed candles on the exact same market.
+            fresh_c15 = fetch_candles(ex, item["symbol"], TIMEFRAME_CANDIDATE)
+            fresh_closes = [c["close"] for c in fresh_c15]
+            fresh_e20, fresh_e50 = ema(fresh_closes, 20), ema(fresh_closes, 50)
+
+            if (fresh_e20 is None or fresh_e50 is None
+                    or abs(fresh_e20 - fresh_e50) / fresh_closes[-1] < 0.0002):
+                print("LIVE REANALYSIS SKIP", key, "15M trend too flat")
                 continue
+
+            fresh_c5 = fetch_candles(ex, item["symbol"], TIMEFRAME_ENTRY)
+            fresh_context = {}
+            for tf in TIMEFRAME_CONTEXT:
+                try:
+                    fresh_context[tf] = fetch_candles(ex, item["symbol"], tf)
+                except Exception as context_error:
+                    print("LIVE CONTEXT SKIP", item["exchange_id"], item["symbol"],
+                          tf, str(context_error)[:100])
+
+            if len(fresh_context) < 2:
+                print("LIVE REANALYSIS SKIP", key,
+                      f"insufficient higher-timeframe data: {len(fresh_context)}/3")
+                continue
+
+            # MAX_PEER_CHECKS is currently zero, matching the original scan.
+            fresh_result = analyze_candidate(
+                fresh_c15, fresh_c5, fresh_context, 0, 0,
+                market_type=item["market_type"]
+            )
+
+            if not fresh_result or fresh_result.get("score", 0) < 70:
+                print("LIVE REANALYSIS SKIP", key,
+                      "fresh analysis has no qualifying signal")
+                continue
+
+            if (item["market_type"] == "SPOT"
+                    and fresh_result.get("direction") != "LONG"):
+                print("LIVE REANALYSIS SKIP", key, "SPOT non-LONG")
+                continue
+
+            fresh_key = (
+                f"{item['market_type']}:{item['base']}:{fresh_result['direction']}"
+            )
+            fresh_fingerprint = (
+                f"{fresh_result['signal_time']}:{fresh_result['entry_time']}:"
+                f"{fresh_result['direction']}:{fresh_result['score']}"
+            )
+
+            if sent_map.get(fresh_key) == fresh_fingerprint:
+                print("LIVE REANALYSIS SKIP", fresh_key, "already sent")
+                continue
+
+            # Final safety gate: exact venue, symbol and market.
+            live_price = fetch_live_price(ex, item["symbol"], item["market_type"])
+            valid, reason = validate_live_price(fresh_result, live_price)
+            if not valid:
+                print("SIGNAL INVALIDATED", fresh_key,
+                      "live=", live_price, "reason=", reason)
+                continue
+
             message = format_alert(
-                item["exchange"], item["symbol"], item["market_type"], result, live_price
+                item["exchange"], item["symbol"], item["market_type"],
+                fresh_result, live_price
             )
             send_message(message)
-            sent_map[key] = fingerprint
+            sent_map[fresh_key] = fresh_fingerprint
             sent += 1
-            print("TELEGRAM SENT", key, "live=", live_price)
+            print("TELEGRAM SENT", fresh_key, "live=", live_price)
             time.sleep(0.5)
+
         except Exception as exc:
-            print("LIVE PRICE / TELEGRAM ERROR", key, str(exc)[:160])
+            print("LIVE REANALYSIS / TELEGRAM ERROR", key, str(exc)[:160])
 
     if len(sent_map) > 6000:
         sent_map = dict(list(sent_map.items())[-4500:])
