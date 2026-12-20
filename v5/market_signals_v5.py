@@ -111,7 +111,13 @@ def main():
 
     candidates = []
     scanned = errors = 0
-    while scanned < len(tasks) and time.monotonic() - started < SCAN_BUDGET_SECONDS:
+    rejection_counts = {}
+    def count_rejection(reason):
+        rejection_counts[reason] = rejection_counts.get(reason, 0) + 1
+
+    while (scanned < len(tasks)
+           and time.monotonic() - started < SCAN_BUDGET_SECONDS
+           and len(candidates) < 20):
         item = tasks[cursor]
         ex = pool[(item["market_type"], item["exchange_id"])]
         symbol = item["symbol"]
@@ -123,9 +129,6 @@ def main():
             e20, e50 = ema(closes, 20), ema(closes, 50)
             if e20 is None or e50 is None or abs(e20-e50)/closes[-1] < 0.0002:
                 raise StopIteration("15M trend too flat for candidate")
-            if len(candidates) >= 20:
-                raise StopIteration("candidate cap reached")
-
             # Fetch lower-timeframe entry confirmation and higher-timeframe target map.
             c5 = fetch_candles(ex, symbol, TIMEFRAME_ENTRY)
             context = {}
@@ -166,10 +169,13 @@ def main():
             )
             if result and result["score"] >= 70:
                 if item["market_type"] == "SPOT" and result["direction"] != "LONG":
-                    continue
-                candidates.append((item, result))
-        except StopIteration:
-            pass
+                    count_rejection("SPOT non-LONG")
+                else:
+                    candidates.append((item, result))
+            else:
+                count_rejection("analysis returned no qualifying signal")
+        except StopIteration as exc:
+            count_rejection(str(exc) or "filtered")
         except Exception as exc:
             errors += 1
             print("SCAN ERROR", item["exchange_id"], symbol, str(exc)[:140])
@@ -227,6 +233,7 @@ def main():
     print("\n===== V5 SUMMARY =====")
     print("Scanned:", scanned, "/", len(tasks))
     print("Data errors:", errors)
+    print("Rejection reasons:", rejection_counts)
     print("Candidates >=70:", len(candidates))
     print("Unique alerts:", len(alerts))
     print("Sent:", sent)
