@@ -36,6 +36,8 @@ NON_CRYPTO_BASES = {
     "RMSFT", "RMETA", "RNVDA", "RCOIN", "RSPY", "RQQQ",
     "RLNG", "RBRKB", "RWMT", "RTXN", "RIVV", "RKMB",
     "RHLT", "RGM", "RPANW", "RROIV", "RCVX", "RLLY",
+    "RV", "RACN", "RCOST", "RMA", "RLRCX", "RSHOP",
+    "RPG", "RMRNA", "RMCHP", "RADI", "RAMGN", "RJPM",
 }
 
 def _is_non_crypto_market(market):
