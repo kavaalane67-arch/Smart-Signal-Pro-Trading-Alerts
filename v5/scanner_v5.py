@@ -14,7 +14,7 @@ CANDLE_LIMIT = 240
 # Broader market coverage; the scanner rotates through this universe
 # within its fixed execution budget instead of scanning every symbol at once.
 MIN_QUOTE_TURNOVER = 250_000
-MAX_SYMBOLS_PER_EXCHANGE = 300
+MAX_SYMBOLS_PER_EXCHANGE = 180
 REQUEST_TIMEOUT_MS = 15_000
 
 # Prefer major venues; CCXT IDs are used, not marketing names.

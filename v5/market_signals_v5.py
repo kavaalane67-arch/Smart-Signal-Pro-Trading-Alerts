@@ -121,15 +121,24 @@ def main():
             from signal_engine_v5 import ema
             closes = [c["close"] for c in c15]
             e20, e50 = ema(closes, 20), ema(closes, 50)
-            if e20 is None or e50 is None or abs(e20-e50)/closes[-1] < 0.001:
+            if e20 is None or e50 is None or abs(e20-e50)/closes[-1] < 0.0002:
                 raise StopIteration("15M trend too flat for candidate")
             if len(candidates) >= 20:
                 raise StopIteration("candidate cap reached")
 
             # Fetch lower-timeframe entry confirmation and higher-timeframe target map.
             c5 = fetch_candles(ex, symbol, TIMEFRAME_ENTRY)
-            context = {tf: fetch_candles(ex, symbol, tf) for tf in TIMEFRAME_CONTEXT}
-
+            context = {}
+            for tf in TIMEFRAME_CONTEXT:
+                try:
+                    context[tf] = fetch_candles(ex, symbol, tf)
+                except Exception as context_error:
+                    print("CONTEXT DATA SKIP", item["exchange_id"], symbol, tf,
+                          str(context_error)[:100])
+            if len(context) < 2:
+                raise StopIteration(
+                    f"insufficient higher-timeframe data: {len(context)}/3"
+                )
             peer_ok = peer_total = 0
             peer_items = [
                 x for x in by_base[(item["market_type"], item["base"])]
