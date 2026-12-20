@@ -112,6 +112,7 @@ def main():
     candidates = []
     scanned = errors = 0
     rejection_counts = {}
+    analysis_rejections = {}
     def count_rejection(reason):
         rejection_counts[reason] = rejection_counts.get(reason, 0) + 1
 
@@ -165,7 +166,8 @@ def main():
 
             result = analyze_candidate(
                 c15, c5, context, peer_ok, peer_total,
-                market_type=item["market_type"]
+                market_type=item["market_type"],
+                diagnostics=analysis_rejections
             )
             if result and result["score"] >= 70:
                 if item["market_type"] == "SPOT" and result["direction"] != "LONG":
@@ -234,6 +236,7 @@ def main():
     print("Scanned:", scanned, "/", len(tasks))
     print("Data errors:", errors)
     print("Rejection reasons:", rejection_counts)
+    print("Engine rejection details:", analysis_rejections)
     print("Candidates >=70:", len(candidates))
     print("Unique alerts:", len(alerts))
     print("Sent:", sent)

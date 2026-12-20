@@ -244,13 +244,19 @@ def validate_live_price(signal, live_price):
 
     return False, "جهت سیگنال نامعتبر است"
 
-def analyze_candidate(c15, c5, context, peer_confirmations=0, peer_total=0, market_type="FUTURES"):
+def analyze_candidate(c15, c5, context, peer_confirmations=0, peer_total=0, market_type="FUTURES", diagnostics=None):
     """Returns a fully explained signal dict or None. Requires closed candles."""
+    def record(reason):
+        if diagnostics is not None:
+            diagnostics[reason] = diagnostics.get(reason, 0) + 1
+
     if min(len(c15), len(c5)) < 110 or not context:
+        record("insufficient candles or context")
         return None
     price = c15[-1]["close"]
     a15, a5 = atr(c15), atr(c5)
     if not a15 or not a5 or price <= 0:
+        record("invalid ATR or price")
         return None
 
     c15close = [c["close"] for c in c15]
@@ -259,6 +265,7 @@ def analyze_candidate(c15, c5, context, peer_confirmations=0, peer_total=0, mark
     e20_5, e50_5 = ema(c5close,20), ema(c5close,50)
     r15, r5 = rsi(c15close), rsi(c5close)
     if None in (e20_15,e50_15,e20_5,e50_5,r15,r5):
+        record("indicators unavailable")
         return None
 
     trend15, last_high, last_low = structure(c15)
@@ -293,8 +300,10 @@ def analyze_candidate(c15, c5, context, peer_confirmations=0, peer_total=0, mark
     for direction in directions:
         # Require at least two aligned higher timeframes.
         if direction == "LONG" and bullish_htf < 2:
+            record("insufficient bullish higher-timeframe alignment")
             continue
         if direction == "SHORT" and bearish_htf < 2:
+            record("insufficient bearish higher-timeframe alignment")
             continue
         score, reasons = 0, []
         if direction == "LONG":
@@ -331,6 +340,7 @@ def analyze_candidate(c15, c5, context, peer_confirmations=0, peer_total=0, mark
             if peer_total and peer_ratio >= 0.5:
                 score += 10; reasons.append(f"تأیید قیمت از {peer_confirmations}/{peer_total} صرافی همتا")
             if not (e20_15 > e50_15 and long_zone_ok and bullish5):
+                record("long entry conditions not met")
                 continue
         else:
             if e20_15 < e50_15 and price < e20_15:
@@ -350,9 +360,11 @@ def analyze_candidate(c15, c5, context, peer_confirmations=0, peer_total=0, mark
             if peer_total and peer_ratio >= 0.5:
                 score += 10; reasons.append(f"تأیید قیمت از {peer_confirmations}/{peer_total} صرافی همتا")
             if not (e20_15 < e50_15 and short_zone_ok and bearish5):
+                record("short entry conditions not met")
                 continue
 
         if score < MIN_SCORE:
+            record("score below minimum 70")
             continue
 
         entry = price
@@ -367,6 +379,7 @@ def analyze_candidate(c15, c5, context, peer_confirmations=0, peer_total=0, mark
                 resistances, entry, risk, "LONG", nearest_obstacle=nearest_resistance
             )
             if len(targets) != 4 or nearest_resistance is None:
+                record("long lacks four structural targets")
                 continue
         else:
             zone = nearest_resistance
@@ -379,9 +392,11 @@ def analyze_candidate(c15, c5, context, peer_confirmations=0, peer_total=0, mark
                 supports, entry, risk, "SHORT", nearest_obstacle=nearest_support
             )
             if len(targets) != 4 or nearest_support is None:
+                record("short lacks four structural targets")
                 continue
 
         if risk <= 0 or risk/entry > 0.04:
+            record("risk invalid or above 4 percent")
             continue
         # Require targets to be ordered and avoid duplicate/near-identical levels.
         clean = []
@@ -389,6 +404,7 @@ def analyze_candidate(c15, c5, context, peer_confirmations=0, peer_total=0, mark
             if not clean or abs(target-clean[-1])/entry > 0.002:
                 clean.append(target)
         if len(clean) < 4:
+            record("fewer than four distinct targets")
             continue
 
         candidates.append({
