@@ -16,8 +16,9 @@ MAX_SYMBOLS_PER_EXCHANGE = 12
 REQUEST_TIMEOUT_MS = 15_000
 
 # Prefer major venues; CCXT IDs are used, not marketing names.
-EXCHANGE_IDS = ("bitget", "okx", "bingx")
-SPOT_EXCHANGE_IDS = ("bitget", "okx", "mexc")
+# Optional venues are isolated: unavailable exchanges are skipped at runtime.
+EXCHANGE_IDS = ("bitget", "okx", "bingx", "binanceusdm", "bybit")
+SPOT_EXCHANGE_IDS = ("bitget", "okx", "mexc", "binance", "bybit")
 
 def _new_exchange(exchange_id, market_type="swap"):
     cls = getattr(ccxt, exchange_id, None)
