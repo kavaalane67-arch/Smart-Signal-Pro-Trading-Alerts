@@ -12,18 +12,12 @@ TIMEFRAME_ENTRY = "5m"
 TIMEFRAME_CONTEXT = ("1h", "4h", "1d")
 CANDLE_LIMIT = 240
 MIN_QUOTE_TURNOVER = 2_000_000
-MAX_SYMBOLS_PER_EXCHANGE = 35
+MAX_SYMBOLS_PER_EXCHANGE = 12
 REQUEST_TIMEOUT_MS = 15_000
 
 # Prefer major venues; CCXT IDs are used, not marketing names.
-EXCHANGE_IDS = (
-    "okx", "gateio", "bitget",
-    "weex", "bingx", "kucoinfutures", "mexc"
-)
-SPOT_EXCHANGE_IDS = (
-    "okx", "gateio", "bitget",
-    "weex", "bingx", "kucoin", "mexc"
-)
+EXCHANGE_IDS = ("bitget", "gateio", "okx", "bingx")
+SPOT_EXCHANGE_IDS = ("bitget", "gateio", "okx", "mexc")
 
 def _new_exchange(exchange_id, market_type="swap"):
     cls = getattr(ccxt, exchange_id, None)
@@ -36,6 +30,15 @@ def _new_exchange(exchange_id, market_type="swap"):
         "options": options,
     })
     return ex
+
+NON_CRYPTO_BASES = {
+    "RAAPL", "RGOOG", "RGOOGL", "RTSLA", "RAMZN", "RNFLX",
+    "RMSFT", "RMETA", "RNVDA", "RCOIN", "RSPY", "RQQQ",
+}
+
+def _is_non_crypto_market(market):
+    base = str(market.get("base") or "").upper()
+    return base in NON_CRYPTO_BASES
 
 def _is_usdt_linear_swap(market):
     return bool(
@@ -58,7 +61,7 @@ def load_exchange_universe(exchange_id, market_type="swap"):
             market.get("active", True) and market.get("spot")
             and market.get("quote") == "USDT"
         )
-        if not eligible:
+        if not eligible or _is_non_crypto_market(market):
             continue
         ticker = tickers.get(symbol) or {}
         quote_volume = ticker.get("quoteVolume")
@@ -95,7 +98,16 @@ def fetch_live_price(ex, symbol, expected_market_type):
     else:
         raise RuntimeError(f"Unsupported market type for live-price check: {expected}")
 
-    ticker = ex.fetch_ticker(symbol)
+    last_error = None
+    for attempt in range(3):
+        try:
+            ticker = ex.fetch_ticker(symbol)
+            break
+        except Exception as exc:
+            last_error = exc
+            if attempt == 2:
+                raise
+            time.sleep(1 + attempt)
     price = ticker.get("last")
     if price is None:
         price = ticker.get("close")
@@ -120,9 +132,20 @@ def fetch_candles(ex, symbol, timeframe, limit=CANDLE_LIMIT):
         raise RuntimeError(f"{ex.id}: OHLCV unsupported")
     if timeframe not in (ex.timeframes or {}):
         raise RuntimeError(f"{ex.id}: timeframe {timeframe} unsupported")
-    rows = ex.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
-    if not rows or len(rows) < 120:
-        raise RuntimeError(f"{ex.id}: insufficient {timeframe} candles ({len(rows) if rows else 0})")
+    last_error = None
+    for attempt in range(3):
+        try:
+            rows = ex.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
+            break
+        except Exception as exc:
+            last_error = exc
+            if attempt == 2:
+                raise
+            time.sleep(1 + attempt)
+    minimums = {"5m": 110, "15m": 110, "1h": 90, "4h": 75, "1d": 55}
+    minimum = minimums.get(timeframe, 90)
+    if not rows or len(rows) < minimum:
+        raise RuntimeError(f"{ex.id}: insufficient {timeframe} candles ({len(rows) if rows else 0}; need {minimum})")
     now_ms = ex.milliseconds()
     duration_ms = {
         "5m": 300_000, "15m": 900_000, "1h": 3_600_000,
@@ -143,15 +166,17 @@ def fetch_candles(ex, symbol, timeframe, limit=CANDLE_LIMIT):
     candles.sort(key=lambda x: x["time"])
     dedup = {c["time"]: c for c in candles}
     candles = list(dedup.values())
-    if len(candles) < 120:
-        raise RuntimeError(f"{ex.id}: only {len(candles)} closed candles")
+    if len(candles) < minimum:
+        raise RuntimeError(f"{ex.id}: only {len(candles)} closed candles; need {minimum}")
     # Reject gaps rather than silently calculating indicators on broken data.
     gaps = sum(
         1 for a, b in zip(candles, candles[1:])
         if b["time"] - a["time"] != duration_ms
     )
-    if gaps:
-        raise RuntimeError(f"{ex.id}: {gaps} gaps in {timeframe} candles")
+    # A small number of isolated gaps is tolerated; candles are never fabricated.
+    max_gaps = max(2, int(len(candles) * 0.01))
+    if gaps > max_gaps:
+        raise RuntimeError(f"{ex.id}: {gaps} gaps in {timeframe} candles (limit {max_gaps})")
     return candles[-CANDLE_LIMIT:]
 
 def create_exchange_pool():

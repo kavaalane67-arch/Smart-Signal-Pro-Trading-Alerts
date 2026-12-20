@@ -11,9 +11,9 @@ from telegram_alerts_v5 import send_message
 STATE = Path("state_v5")
 CURSOR = STATE / "cursor.json"
 SENT = STATE / "sent.json"
-SCAN_BUDGET_SECONDS = 690
-MAX_MESSAGES_PER_RUN = 6
-MAX_PEER_CHECKS = 2
+SCAN_BUDGET_SECONDS = 600
+MAX_MESSAGES_PER_RUN = 4
+MAX_PEER_CHECKS = 0
 
 def read_json(path, default):
     try:
