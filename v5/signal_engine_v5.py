@@ -189,7 +189,7 @@ def validate_live_price(signal, live_price):
 
 def analyze_candidate(c15, c5, context, peer_confirmations=0, peer_total=0, market_type="FUTURES"):
     """Returns a fully explained signal dict or None. Requires closed candles."""
-    if min(len(c15), len(c5)) < 120 or not context:
+    if min(len(c15), len(c5)) < 110 or not context:
         return None
     price = c15[-1]["close"]
     a15, a5 = atr(c15), atr(c5)

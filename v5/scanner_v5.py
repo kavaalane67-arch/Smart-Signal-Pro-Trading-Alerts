@@ -16,8 +16,8 @@ MAX_SYMBOLS_PER_EXCHANGE = 12
 REQUEST_TIMEOUT_MS = 15_000
 
 # Prefer major venues; CCXT IDs are used, not marketing names.
-EXCHANGE_IDS = ("bitget", "gateio", "okx", "bingx")
-SPOT_EXCHANGE_IDS = ("bitget", "gateio", "okx", "mexc")
+EXCHANGE_IDS = ("bitget", "okx", "bingx")
+SPOT_EXCHANGE_IDS = ("bitget", "okx", "mexc")
 
 def _new_exchange(exchange_id, market_type="swap"):
     cls = getattr(ccxt, exchange_id, None)
@@ -34,6 +34,8 @@ def _new_exchange(exchange_id, market_type="swap"):
 NON_CRYPTO_BASES = {
     "RAAPL", "RGOOG", "RGOOGL", "RTSLA", "RAMZN", "RNFLX",
     "RMSFT", "RMETA", "RNVDA", "RCOIN", "RSPY", "RQQQ",
+    "RLNG", "RBRKB", "RWMT", "RTXN", "RIVV", "RKMB",
+    "RHLT", "RGM", "RPANW", "RROIV", "RCVX", "RLLY",
 }
 
 def _is_non_crypto_market(market):
@@ -173,10 +175,23 @@ def fetch_candles(ex, symbol, timeframe, limit=CANDLE_LIMIT):
         1 for a, b in zip(candles, candles[1:])
         if b["time"] - a["time"] != duration_ms
     )
-    # A small number of isolated gaps is tolerated; candles are never fabricated.
-    max_gaps = max(2, int(len(candles) * 0.01))
+    # Tolerate limited missing intervals, but never fabricate candles.
+    # Reject a large continuous hole even when the total gap count is small.
+    max_gaps = max(3, int(len(candles) * 0.05))
+    largest_interval = max(
+        (b["time"] - a["time"]) // duration_ms
+        for a, b in zip(candles, candles[1:])
+    ) if len(candles) > 1 else 1
+
     if gaps > max_gaps:
-        raise RuntimeError(f"{ex.id}: {gaps} gaps in {timeframe} candles (limit {max_gaps})")
+        raise RuntimeError(
+            f"{ex.id}: {gaps} gaps in {timeframe} candles (limit {max_gaps})"
+        )
+    if largest_interval > 4:
+        raise RuntimeError(
+            f"{ex.id}: large continuous data gap in {timeframe} candles "
+            f"({largest_interval} intervals)"
+        )
     return candles[-CANDLE_LIMIT:]
 
 def create_exchange_pool():
