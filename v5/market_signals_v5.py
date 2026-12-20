@@ -41,6 +41,19 @@ def format_alert(exchange_name, symbol, item_market, result, live_price):
         leverage = result.get("suggested_leverage")
         if leverage:
             leverage_line = f"⚖️ اهرم پیشنهادی اولیه: حداکثر {leverage} برابر (متناسب با فاصله حد ضرر)\n"
+    macd = result.get("macd_histogram")
+    cci_value = result.get("cci")
+    macd_text = "ناموجود" if macd is None else f"{macd:.6g}"
+    cci_text = "ناموجود" if cci_value is None else f"{cci_value:.1f}"
+    htf_text = (
+        f"تأیید تایم‌فریم بالاتر: صعودی {result.get('bullish_htf', 0)}/3"
+        f" | نزولی {result.get('bearish_htf', 0)}/3"
+    )
+    volume_warning = (
+        "⚠️ هشدار: جهش غیرعادی حجم مشاهده شد\n"
+        if result.get("volume_anomaly") else ""
+    )
+
     return (
         "🚨 سیگنال هوشمند SMART SIGNAL PRO V5\n\n"
         f"🏦 صرافی اصلی: {exchange_name}\n"
@@ -59,6 +72,10 @@ def format_alert(exchange_name, symbol, item_market, result, live_price):
         f"🔴 مقاومت نزدیک: {result['resistance']:.10g}\n"
         f"RSI پانزده دقیقه: {result['rsi_15m']:.1f} | RSI پنج دقیقه: {result['rsi_5m']:.1f}\n"
         f"حجم نسبی پانزده دقیقه: {result['volume_ratio']:.2f} برابر\n"
+        f"MACD Histogram: {macd_text}\n"
+        f"CCI: {cci_text}\n"
+        f"{htf_text}\n"
+        f"{volume_warning}"
         f"تأیید صرافی‌های همتا: {result['peer_confirmations']}/{result['peer_total']}\n\n"
         f"دلایل صدور سیگنال:\n{reasons}\n\n"
         "⚠️ قیمت‌ها بر اساس آخرین کندل بسته‌شده‌اند؛ پیش از سفارش، قیمت زنده و کارمزد را بررسی کن. "

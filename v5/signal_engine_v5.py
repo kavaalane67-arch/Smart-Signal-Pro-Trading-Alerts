@@ -26,6 +26,52 @@ def rsi(values, period=14):
         return 100.0
     return 100 - 100 / (1 + ag/al)
 
+def _ema_series(values, period):
+    if len(values) < period:
+        return []
+    result = [None] * (period - 1)
+    current = sum(values[:period]) / period
+    result.append(current)
+    alpha = 2.0 / (period + 1)
+    for value in values[period:]:
+        current = value * alpha + current * (1 - alpha)
+        result.append(current)
+    return result
+
+
+def macd_histogram(candles):
+    """Return the latest MACD histogram from candle closes."""
+    closes = [float(c["close"]) for c in candles]
+    if len(closes) < 40:
+        return None
+    fast = _ema_series(closes, 12)
+    slow = _ema_series(closes, 26)
+    macd = [
+        (a - b) if a is not None and b is not None else None
+        for a, b in zip(fast, slow)
+    ]
+    valid = [x for x in macd if x is not None]
+    signal = _ema_series(valid, 9)
+    if not signal or signal[-1] is None:
+        return None
+    return valid[-1] - signal[-1]
+
+
+def cci(candles, period=20):
+    """Commodity Channel Index using typical price."""
+    if len(candles) < period:
+        return None
+    typical = [
+        (float(x["high"]) + float(x["low"]) + float(x["close"])) / 3
+        for x in candles[-period:]
+    ]
+    mean = sum(typical) / period
+    deviation = sum(abs(x - mean) for x in typical) / period
+    if deviation == 0:
+        return 0.0
+    return (typical[-1] - mean) / (0.015 * deviation)
+
+
 def atr(candles, period=14):
     tr = []
     for i in range(1, len(candles)):
@@ -214,6 +260,9 @@ def analyze_candidate(c15, c5, context, peer_confirmations=0, peer_total=0, mark
 
     vol_avg = sum(c["volume"] for c in c15[-21:-1]) / 20
     vol_ratio = c15[-1]["volume"] / vol_avg if vol_avg > 0 else 0
+    macd_hist = macd_histogram(c15)
+    cci_value = cci(c15)
+    volume_anomaly = vol_ratio >= 2.0
     candle5 = c5[-1]
     body5 = abs(candle5["close"] - candle5["open"])
     bullish5 = candle5["close"] > candle5["open"] and body5 >= 0.15*a5 and candle5["close"] > e20_5
@@ -231,7 +280,28 @@ def analyze_candidate(c15, c5, context, peer_confirmations=0, peer_total=0, mark
     candidates = []
     directions = ("LONG",) if str(market_type).upper() == "SPOT" else ("LONG", "SHORT")
     for direction in directions:
+        # Require at least two aligned higher timeframes.
+        if direction == "LONG" and bullish_htf < 2:
+            continue
+        if direction == "SHORT" and bearish_htf < 2:
+            continue
         score, reasons = 0, []
+        if direction == "LONG":
+            if macd_hist is not None and macd_hist > 0:
+                score += 4
+                reasons.append("هیستوگرام MACD مثبت")
+            if cci_value is not None and cci_value > 0:
+                score += 4
+                reasons.append("CCI به نفع خریداران")
+        else:
+            if macd_hist is not None and macd_hist < 0:
+                score += 4
+                reasons.append("هیستوگرام MACD منفی")
+            if cci_value is not None and cci_value < 0:
+                score += 4
+                reasons.append("CCI به نفع فروشندگان")
+        if volume_anomaly:
+            reasons.append(f"هشدار جهش غیرعادی حجم: {vol_ratio:.2f}x")
         if direction == "LONG":
             if e20_15 > e50_15 and price > e20_15:
                 score += 15; reasons.append("ساختار EMA در 15M صعودی")
@@ -320,6 +390,9 @@ def analyze_candidate(c15, c5, context, peer_confirmations=0, peer_total=0, mark
             "market_type": str(market_type).upper(),
             "support": nearest_support, "resistance": nearest_resistance,
             "rsi_15m": r15, "rsi_5m": r5, "volume_ratio": vol_ratio,
+            "macd_histogram": macd_hist, "cci": cci_value,
+            "volume_anomaly": volume_anomaly,
+            "bullish_htf": bullish_htf, "bearish_htf": bearish_htf,
             "trend_15m": trend15, "htf_trends": htf_trends,
             "entry_time": c5[-1]["time"], "signal_time": c15[-1]["time"],
             "reasons": reasons, "peer_confirmations": peer_confirmations,

@@ -11,8 +11,10 @@ TIMEFRAME_CANDIDATE = "15m"
 TIMEFRAME_ENTRY = "5m"
 TIMEFRAME_CONTEXT = ("1h", "4h", "1d")
 CANDLE_LIMIT = 240
-MIN_QUOTE_TURNOVER = 2_000_000
-MAX_SYMBOLS_PER_EXCHANGE = 12
+# Broader market coverage; the scanner rotates through this universe
+# within its fixed execution budget instead of scanning every symbol at once.
+MIN_QUOTE_TURNOVER = 250_000
+MAX_SYMBOLS_PER_EXCHANGE = 300
 REQUEST_TIMEOUT_MS = 15_000
 
 # Prefer major venues; CCXT IDs are used, not marketing names.
