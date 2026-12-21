@@ -298,13 +298,6 @@ def analyze_candidate(c15, c5, context, peer_confirmations=0, peer_total=0, mark
     candidates = []
     directions = ("LONG",) if str(market_type).upper() == "SPOT" else ("LONG", "SHORT")
     for direction in directions:
-        # Require at least two aligned higher timeframes.
-        if direction == "LONG" and bullish_htf < 2:
-            record("insufficient bullish higher-timeframe alignment")
-            continue
-        if direction == "SHORT" and bearish_htf < 2:
-            record("insufficient bearish higher-timeframe alignment")
-            continue
         score, reasons = 0, []
         if direction == "LONG":
             if macd_hist is not None and macd_hist > 0:
